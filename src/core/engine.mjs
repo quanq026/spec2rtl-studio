@@ -307,22 +307,26 @@ export function saveLessons(cwd, lessons) {
   ensureSpec2RtlDir(cwd);
   atomicWriteFileSync(path.join(cwd, STATE_DIR, LESSONS_FILE), JSON.stringify(lessons.slice(-40), null, 2) + '\n');
   try {
-    const highConf = (Array.isArray(lessons) ? lessons : []).filter(
-      (l) => l && l.category && l.hint && Number(l.confidence ?? 0) >= 0.9
+    // ChipArc Verifier-Gated Global Memory: never promote unverified failure guesses (`verified === false`).
+    const promotable = (Array.isArray(lessons) ? lessons : []).filter(
+      (l) => l && l.category && l.hint && Number(l.confidence ?? 0) >= 0.9 && l.verified !== false
     );
-    if (highConf.length > 0) {
+    if (promotable.length > 0) {
       const gp = resolveGlobalLessonsPath();
       const byCat = new Map();
       for (const prev of loadGlobalLessons()) {
         if (prev?.category && prev?.hint) byCat.set(prev.category, prev);
       }
-      for (const l of highConf) {
+      for (const l of promotable) {
         byCat.set(l.category, {
           category: l.category,
           hint: String(l.hint),
           confidence: Number(l.confidence),
+          flow: l.flow || null,
+          tags: Array.isArray(l.tags) ? l.tags.slice(0, 8) : [],
+          verifier_gated: Boolean(l.verified === true),
           scope: 'global',
-          updated_at: l.ts || new Date().toISOString(),
+          updated_at: l.verified_at || l.ts || new Date().toISOString(),
         });
       }
       const merged = [...byCat.values()].slice(-16);
@@ -331,6 +335,47 @@ export function saveLessons(cwd, lessons) {
   } catch {
     // Non-fatal: global lesson persistence must never abort hook processing
   }
+}
+
+export function selectRelevantGlobalLessons(state, limit = 2) {
+  const all = loadGlobalLessons();
+  if (!Array.isArray(all) || all.length === 0) return [];
+  const flow = resolveTargetFlow(state?.target_flow);
+  const ctxTokens = new Set(
+    [
+      ...(state?.subfunctions || []).map((s) => s.name),
+      state?.active_subfunction || '',
+      state?.reflection?.last_failure_category || '',
+    ]
+      .join(' ')
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .filter((t) => t.length >= 2)
+  );
+  const scored = [];
+  for (let i = 0; i < all.length; i++) {
+    const l = all[i];
+    if (!l?.category || !l?.hint) continue;
+    // Filter out lessons explicitly scoped to a different target flow
+    if (l.flow && flow !== TARGET_FLOWS.DUAL && l.flow !== flow) continue;
+    let score = l.flow === flow ? 2 : 1;
+    if (l.verifier_gated) score += 0.5;
+    const lessonTokens = [l.category, ...(Array.isArray(l.tags) ? l.tags : [])]
+      .join(' ')
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .filter((t) => t.length >= 2);
+    for (const lt of lessonTokens) {
+      if (ctxTokens.has(lt)) score += 1.5;
+    }
+    // Mild recency tie-breaker
+    score += (i + 1) * 0.01;
+    scored.push({ lesson: l, score });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((e) => e.lesson);
 }
 
 export function appendJsonl(cwd, fileName, entry) {
@@ -563,7 +608,7 @@ function stripTestAffixes(stem) {
     .replace(/\.pseudo$/, '');
 }
 
-export function matchSubfunctionForPath(state, relPath) {
+export function matchSubfunctionForPath(state, relPath, options = {}) {
   if (!state.subfunctions.length) return null;
   const base = path.posix.basename(String(relPath || '').toLowerCase());
   const stemRaw = base.replace(/\.[^.]+$/, '');
@@ -582,7 +627,7 @@ export function matchSubfunctionForPath(state, relPath) {
     const sfSlug = normalizeSlug(sf.name);
     if (stemRaw.includes(sfLower) || (sfSlug.length >= 2 && stemSlug.includes(sfSlug))) return sf;
   }
-  return getActiveSubfunction(state);
+  return options?.fallback === false ? null : getActiveSubfunction(state);
 }
 
 export function matchSubfunctionForCommand(state, commandOrTarget) {
@@ -1463,7 +1508,7 @@ export function formatWorkflowBanner(state, lessons = []) {
   const recentHints = showLocalLessons && lessons.length > 0
     ? lessons.slice(-3).map((l) => `- [${l.subfunction}/${l.category}] ${l.hint}`).join('\n')
     : (state.phase === PHASES.CODING || state.phase === PHASES.REFLECTION)
-      ? loadGlobalLessons().slice(-2).map((l) => `- [global/${l.category}] ${l.hint}`).join('\n')
+      ? selectRelevantGlobalLessons(state, 2).map((l) => `- [global/${l.category}] ${l.hint}`).join('\n')
       : '';
 
   const lines = [
@@ -1509,6 +1554,30 @@ export function formatWorkflowBanner(state, lessons = []) {
 
   if (recentHints) lines.push(`Prompt Optimizer Lessons:\n${recentHints}`);
   return lines.filter(Boolean).join('\n');
+}
+
+export function formatWakeupBanner(state) {
+  const flow = resolveTargetFlow(state?.target_flow);
+  const doneCount = (state.subfunctions || []).filter((s) => isSubfunctionVerified(s, flow)).length;
+  const totalCount = (state.subfunctions || []).length;
+  if (state.phase === PHASES.COMPLETED) {
+    const modSummary = (state.subfunctions || [])
+      .map((s) => `${s.name}(W${s.wave ?? 0}: cells/LE=${s.cells_total ?? 0}, dff=${s.dff_count ?? 0}, latch=${s.latch_count ?? 0}, vec=${s.vectors_count ?? 0})`)
+      .join(', ');
+    return `[Spec2RTL Studio | Wakeup | COMPLETED | Flow: ${flow}] All ${totalCount} module(s) verified with 0 latches [${modSummary}]. Reply immediately to the user (do NOT run read/glob/rtl_status).`;
+  }
+  const readyNames = getReadySubfunctions(state).map((s) => `${s.name}(W${s.wave ?? 0})`);
+  const pyPending = (state.subfunctions || []).filter((s) => !s.python_verified).map((s) => s.name);
+  const parts = [
+    `[Spec2RTL Studio | Wakeup | Phase: ${String(state.phase || PHASES.STAGE0_INGEST).toUpperCase()} | Flow: ${flow}]`,
+    `Verified: ${doneCount}/${totalCount} | Locked: ${Boolean(state.contract_locked)}`,
+  ];
+  if (pyPending.length > 0 && state.contract_locked) parts.push(`Python Pending: [${pyPending.join(', ')}]`);
+  if (readyNames.length > 0) parts.push(`Ready Wave: [${readyNames.join(', ')}]`);
+  if (state.phase === PHASES.SYNTHESIS_SIGNOFF) {
+    parts.push(`Next: Stage 4 Signoff on "${state.top_module || 'top'}"`);
+  }
+  return parts.join(' | ');
 }
 
 export function normalizeDictionaryEntries(raw) {
@@ -1611,7 +1680,18 @@ export function evaluatePreToolGateSync(cwd, payload = {}) {
         return { decision: 'deny', reason };
       }
 
-      const sf = matchSubfunctionForPath(state, relPath);
+      const explicitSf = matchSubfunctionForPath(state, relPath, { fallback: false });
+      const lowestUnverifiedPythonSf =
+        role === 'python_impl' || role === 'python_test'
+          ? state.subfunctions
+              .filter((s) => !s.python_verified)
+              .sort((a, b) => Number(a.wave ?? 0) - Number(b.wave ?? 0))[0] || null
+          : null;
+      const sf =
+        explicitSf ||
+        (role === 'python_impl' || role === 'python_test'
+          ? lowestUnverifiedPythonSf || getActiveSubfunction(state)
+          : getActiveSubfunction(state));
 
       if (sf && sf.calls.length > 0 && ['python_impl', 'cpp_impl', 'rtl_code', 'rtl_tb'].includes(role)) {
         const byName = new Map(state.subfunctions.map((s) => [s.name, s]));
@@ -1696,6 +1776,9 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
       }
       saveState(cwd, state);
       appendTrace(cwd, 'UserPromptSubmit', { phase: state.phase, active: state.active_subfunction });
+      if (isSystemWakeup && !payload?.is_subagent) {
+        return { exitCode: 0, additionalContext: formatWakeupBanner(state) };
+      }
       return { exitCode: 0, additionalContext: formatWorkflowBanner(state, lessons) };
     }
 
@@ -1738,6 +1821,12 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
             }
           }
           if (verified.length > 0) {
+            const firstUnverifiedPy = state.subfunctions
+              .filter((s) => !s.python_verified)
+              .sort((a, b) => Number(a.wave ?? 0) - Number(b.wave ?? 0))[0];
+            if (firstUnverifiedPy) {
+              state.active_subfunction = firstUnverifiedPy.name;
+            }
             contexts.push(`Pseudocode VERIFIED for ${verified.length === 1 ? `"${verified[0]}"` : `[${verified.join(', ')}]`}. Proceed to Stage 2.2: Python golden model + vectors.`);
           }
         } else if (structured.mode === 'contract') {
@@ -1861,9 +1950,15 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
               contexts.push(`Pseudocode drafted for "${sf.name}". Call spec_verify(target="pseudocode", subfunction_name="${sf.name}") before Python.`);
             }
           } else if (role === 'python_impl' || role === 'python_test') {
-            const sf = matchSubfunctionForPath(state, relPath);
+            const explicitSf = matchSubfunctionForPath(state, relPath, { fallback: false });
+            const sf =
+              explicitSf ||
+              state.subfunctions
+                .filter((s) => !s.python_verified)
+                .sort((a, b) => Number(a.wave ?? 0) - Number(b.wave ?? 0))[0] ||
+              getActiveSubfunction(state);
             if (sf) {
-              if (role === 'python_impl') {
+              if (role === 'python_impl' && (explicitSf || !sf.python_verified)) {
                 sf.python_path = relPath;
                 sf.python_verified = false;
                 sf.cpp_verified = false;
@@ -1976,6 +2071,18 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
           if (kinds.includes('rtl_synth')) state.metrics.synth_runs += 1;
 
           if (failed) {
+            const isPythonOnlyFail = kinds.length > 0 && kinds.every((k) => k === 'python_test');
+            if (isPythonOnlyFail) {
+              // Stage 2.2 Python golden/pytest failures stay local: never pollute RTL D2/D3, local_retries, or Hard Abstention.
+              if (targetSf) {
+                targetSf.python_verified = false;
+                targetSf.python_retries = (targetSf.python_retries || 0) + 1;
+              }
+              state.reflection.last_error_summary = buildErrorExcerpt(toolResponse);
+              contexts.push(
+                '[Python Golden Test Failed] Inspect pytest traceback directly; fix the Python golden model or test assertion and re-run python_golden_test.'
+              );
+            } else {
             state.reflection.consecutive_failures += 1;
             if (targetSf) {
               if (structured?.gates && typeof structured.gates === 'object') {
@@ -2084,6 +2191,9 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                   confidence: d2.confidence,
                   driver: d2.driver,
                   subfunction: targetSf?.name || 'global',
+                  flow,
+                  tags: [d2.choice, targetSf?.name || '', ...(Array.isArray(d2.cooccurringFlags) ? d2.cooccurringFlags : [])].filter(Boolean),
+                  verified: false,
                   hint: LESSON_HINTS[d2.choice] || LESSON_HINTS.logic_mismatch,
                   excerpt: state.reflection.last_error_summary,
                   ts: new Date().toISOString(),
@@ -2142,12 +2252,16 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                 }
               }
             }
+            }
           } else {
             // Tool / gate passed!
-            state.reflection.consecutive_failures = 0;
-            state.reflection.stop_block_count = 0;
-            state.reflection.cross_audit_recommended = false;
-            if (state.phase === PHASES.REFLECTION) state.phase = PHASES.CODING;
+            const isPythonOnlyPass = kinds.length > 0 && kinds.every((k) => k === 'python_test');
+            if (!isPythonOnlyPass) {
+              state.reflection.consecutive_failures = 0;
+              state.reflection.stop_block_count = 0;
+              state.reflection.cross_audit_recommended = false;
+              if (state.phase === PHASES.REFLECTION) state.phase = PHASES.CODING;
+            }
 
             if (kinds.includes('python_test')) {
               const requestedNames = Array.isArray(toolInput.subfunction_names) && toolInput.subfunction_names.length > 0
@@ -2172,6 +2286,7 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                     missingErrs.push(`${sf.name}: ${vecCheck.error}`);
                   } else {
                     sf.python_verified = true;
+                    sf.python_retries = 0;
                     sf.vectors_path = vecCheck.path;
                     sf.vectors_count = vecCheck.count;
                     okNames.push(`${sf.name}(${vecCheck.count}v)`);
@@ -2189,6 +2304,7 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                   contexts.push(`Python test ran for "${targetSf.name}", EXCEPT Golden Vector Gate held: ${vecCheck.error}`);
                 } else {
                   targetSf.python_verified = true;
+                  targetSf.python_retries = 0;
                   targetSf.vectors_path = vecCheck.path;
                   targetSf.vectors_count = vecCheck.count;
                   contexts.push(`Python Golden Oracle + ${vecCheck.count} vectors VERIFIED for "${targetSf.name}".`);
@@ -2282,6 +2398,19 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
               contexts.push(`C++ diff test PASSED for "${targetSf.name}".`);
             } else if (kinds.includes('rtl_compile')) {
               contexts.push('iverilog compile succeeded. Now execute simulation via rtl_sim or vvp to verify outputs & generate VCD.');
+            }
+
+            // Verifier-Gated Memory Promotion (ChipArc): promote staged repair lessons ONLY after deterministic EDA closure passes
+            if (targetSf && isSubfunctionVerified(targetSf, flow)) {
+              const pendingForMod = lessons.filter((l) => l && l.subfunction === targetSf.name && l.verified === false);
+              if (pendingForMod.length > 0) {
+                const verifiedAt = new Date().toISOString();
+                for (const l of pendingForMod) {
+                  l.verified = true;
+                  l.verified_at = verifiedAt;
+                }
+                saveLessons(cwd, lessons);
+              }
             }
 
             // Advance active subfunction & phase cleanly

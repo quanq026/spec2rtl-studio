@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { resolveEdaTool, runEdaCommand } from '../src/host/eda-runner.mjs';
+import { resolveEdaTool, runEdaCommand, parseYosysStatOutput, winPathToWsl } from '../src/host/eda-runner.mjs';
 import { loadState } from '../src/core/engine.mjs';
 import { calculateStepCost, summarizeWorkspaceCost } from '../src/core/cost-tracker.mjs';
 import { createDecisionRouter, parseToggleFlag } from '../src/core/decision-router.mjs';
@@ -142,6 +142,81 @@ Official FIPS-197 Appendix B Round 1 trace:
 `;
 }
 
+function buildAxisPktCrc16SpecMarkdown() {
+  return `# AXI-Stream Zero-Bubble Skid Buffer & CRC-16-CCITT-FALSE Frame Checker Specification
+
+## 1. Architecture & Multi-Wave Module Hierarchy
+Implement a 3-module, 2-wave synthesizable SystemVerilog/Verilog (\`native_sv\`, do NOT invoke Quartus) streaming packet CRC engine:
+
+- **Wave 0 Leaf 1 — \`crc16_ccitt_byte\` (Pure Combinational, latency_cycles = 0):**
+  - Ports:
+    - \`input  wire [15:0] crc_in\`
+    - \`input  wire [7:0]  data_in\`
+    - \`output reg  [15:0] crc_out\` (or \`output wire [15:0] crc_out\`)
+  - Algorithm (**CRC-16-CCITT-FALSE**, polynomial \`0x1021\`, MSB-first):
+    - Start from \`c = crc_in ^ {data_in, 8'h00}\`.
+    - For 8 iterations (\`k = 0..7\`): \`c = c[15] ? ((c << 1) ^ 16'h1021) : (c << 1)\`.
+    - Output \`crc_out = c\`.
+  - Reference vectors:
+    - Feeding ASCII \`"123456789"\` (\`0x31..0x39\`) starting from \`16'hFFFF\` produces \`16'h29B1\`.
+    - Feeding single byte \`8'hA5\` from \`16'hFFFF\` produces \`16'h04BF\`.
+    - Feeding 4 bytes \`[8'h12, 8'h34, 8'h56, 8'h78]\` from \`16'hFFFF\` produces \`16'h30EC\`.
+
+- **Wave 0 Leaf 2 — \`axis_skid_reg\` (Sequential, clock_domain = \`clk\`, reset_polarity = \`sync_active_low\`, handshake = \`valid_ready\`, latency_cycles = 0):**
+  - Ports:
+    - \`input  wire       clk\`
+    - \`input  wire       rst_n\`
+    - \`input  wire       s_valid\`
+    - \`output wire       s_ready\`
+    - \`input  wire [7:0] s_data\`
+    - \`input  wire       s_last\`
+    - \`output wire       m_valid\`
+    - \`input  wire       m_ready\`
+    - \`output wire [7:0] m_data\`
+    - \`output wire       m_last\`
+  - Behavior (1-entry zero-bubble AXI-Stream skid buffer):
+    - Synchronous active-low reset (\`!rst_n\`): clears \`skid_valid <= 1'b0\`, \`skid_data <= 8'h00\`, \`skid_last <= 1'b0\`.
+    - \`assign s_ready = !skid_valid;\`
+    - \`assign m_valid = skid_valid || s_valid;\`
+    - \`assign m_data  = skid_valid ? skid_data : s_data;\`
+    - \`assign m_last  = skid_valid ? skid_last : s_last;\`
+    - On \`posedge clk\` when \`rst_n\`:
+      - If \`s_valid && s_ready && !m_ready\`: capture \`skid_valid <= 1'b1; skid_data <= s_data; skid_last <= s_last;\`.
+      - Else if \`skid_valid && m_ready\`: release \`skid_valid <= 1'b0;\`.
+    - Never drops or duplicates beats under arbitrary \`m_ready\` backpressure stalls.
+
+- **Wave 1 Top Module — \`axis_crc16_checker\` (Instantiates \`axis_skid_reg\` and \`crc16_ccitt_byte\`):**
+  - Ports:
+    - \`input  wire        clk\`
+    - \`input  wire        rst_n\`
+    - \`input  wire        s_valid\`
+    - \`output wire        s_ready\`
+    - \`input  wire [7:0]  s_data\`
+    - \`input  wire        s_last\`
+    - \`output wire        m_valid\`
+    - \`input  wire        m_ready\`
+    - \`output wire [7:0]  m_data\`
+    - \`output wire        m_last\`
+    - \`output wire [15:0] pkt_crc\`
+    - \`output reg  [7:0]  pkt_count\`
+  - Behavior:
+    1. Routes \`(s_valid, s_ready, s_data, s_last)\` through \`axis_skid_reg\` to \`(m_valid, m_ready, m_data, m_last)\`.
+    2. Maintains 16-bit running register \`crc_state\`, initialized to \`16'hFFFF\` on synchronous active-low \`!rst_n\`.
+    3. Feeds \`crc_in = crc_state\` and \`data_in = m_data\` into \`crc16_ccitt_byte\` producing \`next_crc\`.
+    4. Drives \`assign pkt_crc = next_crc;\` so whenever \`m_valid\` is high (including while stalled \`m_valid && !m_ready\` on \`m_last == 1\`), \`pkt_crc\` reflects the complete packet CRC including \`m_data\` and remains completely stable during backpressure.
+    5. On \`posedge clk\`:
+       - If \`!rst_n\`: \`crc_state <= 16'hFFFF; pkt_count <= 8'd0;\`
+       - Else if \`m_valid && m_ready\`:
+         - If \`m_last\`: \`crc_state <= 16'hFFFF; pkt_count <= pkt_count + 8'd1;\` (auto-reinitialize CRC for back-to-back packets without external reset!)
+         - Else: \`crc_state <= next_crc;\`
+       - Else (when stalled or idle): \`crc_state\` and \`pkt_count\` hold their values unchanged.
+
+## 2. Verification & Synthesis Requirements
+- Use Yosys-0.9-clean Verilog/SystemVerilog with **0 inferred latches**.
+- Verify multi-byte ASCII \`"123456789"\` (\`16'h29B1\`), back-to-back single-byte \`0xA5\` (\`16'h04BF\`), and multi-cycle \`m_ready=0\` backpressure stalls (mid-packet and on \`m_last=1\`).
+`;
+}
+
 export const BENCHMARK_CASES = [
   {
     id: 't1_nand_johnson',
@@ -188,6 +263,21 @@ export const BENCHMARK_CASES = [
       '- Verify exact byte ordering and NIST FIPS-197 Appendix B Round 1 vector (`193de3bea0f4e22b9ac68d2ae9f84808` + key `a0fafe1788542cb123a339392a6c7605` -> `a49c7ff2689f352b6b5bea43026a5049`) plus general zero/non-zero vectors.\n' +
       '- Complete Python golden verification, SystemVerilog simulation (`rtl_verify_all`), and Yosys synthesis cleanly.\n' +
       '- Delegate with explicit preset="spec-architect", preset="python-golden-coder", and parallel Wave-0 preset="rtl-workhorse" subagents (complete rtl_verify_all on all 4 Wave-0 modules before writing Wave-1 rtl/aes_round_top.sv).',
+  },
+  {
+    id: 't4_axis_pkt_crc16',
+    name: 'AXI-Stream Zero-Bubble Skid Buffer & CRC-16-CCITT Frame Checker (native_sv)',
+    profile: 'native_sv',
+    setupWorkspace(caseDir) {
+      fs.mkdirSync(caseDir, { recursive: true });
+      fs.writeFileSync(path.join(caseDir, 'AXIS_CRC16_SPEC.md'), buildAxisPktCrc16SpecMarkdown(), 'utf8');
+    },
+    prompt:
+      'Read `AXIS_CRC16_SPEC.md` using `spec_ingest` and implement the 3-module, 2-wave AXI-Stream Zero-Bubble Skid Buffer & CRC-16-CCITT-FALSE Frame Checker in SystemVerilog/Verilog (`native_sv`, do NOT invoke Quartus).\n' +
+      'Requirements:\n' +
+      '- Decompose into Wave-0 leaves `crc16_ccitt_byte` (combinational) and `axis_skid_reg` (sequential valid/ready skid), and Wave-1 top module `axis_crc16_checker`.\n' +
+      '- Preserve exact port names and widths from `AXIS_CRC16_SPEC.md` (`s_valid/s_ready/s_data/s_last`, `m_valid/m_ready/m_data/m_last`, `pkt_crc[15:0]`, `pkt_count[7:0]`).\n' +
+      '- Verify CRC-16-CCITT-FALSE on `"123456789"` (`16\'h29B1`), back-to-back `0xA5` (`16\'h04BF`) with automatic CRC re-init, and multi-cycle `m_ready=0` backpressure stalls (mid-packet and on `m_last=1`) with 0 inferred latches.',
   },
 ];
 
@@ -391,6 +481,159 @@ function buildExternalOracleTestbench(caseId) {
     ].join('\n');
   }
 
+  if (caseId === 't4_axis_pkt_crc16') {
+    return [
+      '`timescale 1ns/1ps',
+      'module __ext_oracle_tb;',
+      '  reg         clk = 1\'b0;',
+      '  reg         rst_n = 1\'b0;',
+      '  reg         s_valid = 1\'b0;',
+      '  wire        s_ready;',
+      '  reg  [7:0]  s_data = 8\'h00;',
+      '  reg         s_last = 1\'b0;',
+      '  wire        m_valid;',
+      '  reg         m_ready = 1\'b1;',
+      '  wire [7:0]  m_data;',
+      '  wire        m_last;',
+      '  wire [15:0] pkt_crc;',
+      '  wire [7:0]  pkt_count;',
+      '',
+      '  always #5 clk = ~clk;',
+      '',
+      '  axis_crc16_checker dut (',
+      '    .clk(clk), .rst_n(rst_n),',
+      '    .s_valid(s_valid), .s_ready(s_ready), .s_data(s_data), .s_last(s_last),',
+      '    .m_valid(m_valid), .m_ready(m_ready), .m_data(m_data), .m_last(m_last),',
+      '    .pkt_crc(pkt_crc), .pkt_count(pkt_count)',
+      '  );',
+      '',
+      '  reg [7:0]  exp_bytes [0:15];',
+      '  reg        exp_lasts [0:15];',
+      '  reg [15:0] exp_crcs  [0:3];',
+      '  integer rx_idx = 0;',
+      '  integer tx_idx = 0;',
+      '  integer pkt_idx = 0;',
+      '  integer cyc = 0;',
+      '  integer stall_last_left = 0;',
+      '  integer stall_mid_left = 0;',
+      '  reg     mid_stall_armed = 1\'b0;',
+      '  reg     last_stall_armed = 1\'b0;',
+      '  reg     saw_mid_stall = 1\'b0;',
+      '  reg     saw_last_stall = 1\'b0;',
+      '  reg [15:0] stalled_crc_hold = 16\'h0000;',
+      '',
+      '  task fail_now;',
+      '    input [8*80-1:0] msg;',
+      '    begin',
+      '      $display("EXT_ORACLE_FAIL: %0s (cyc=%0d rx=%0d tx=%0d m_valid=%b m_ready=%b m_data=%02h m_last=%b pkt_crc=%04h pkt_count=%0d)",',
+      '               msg, cyc, rx_idx, tx_idx, m_valid, m_ready, m_data, m_last, pkt_crc, pkt_count);',
+      '      $finish(1);',
+      '    end',
+      '  endtask',
+      '',
+      '  initial begin',
+      '    // Packet 0: ASCII "123456789" -> CRC-16-CCITT-FALSE = 16\'h29B1',
+      '    exp_bytes[0]=8\'h31; exp_lasts[0]=0;',
+      '    exp_bytes[1]=8\'h32; exp_lasts[1]=0;',
+      '    exp_bytes[2]=8\'h33; exp_lasts[2]=0;',
+      '    exp_bytes[3]=8\'h34; exp_lasts[3]=0;',
+      '    exp_bytes[4]=8\'h35; exp_lasts[4]=0;',
+      '    exp_bytes[5]=8\'h36; exp_lasts[5]=0;',
+      '    exp_bytes[6]=8\'h37; exp_lasts[6]=0;',
+      '    exp_bytes[7]=8\'h38; exp_lasts[7]=0;',
+      '    exp_bytes[8]=8\'h39; exp_lasts[8]=1;',
+      '    // Packet 1: single byte 0xA5 (no external reset) -> 16\'h04BF',
+      '    exp_bytes[9]=8\'hA5; exp_lasts[9]=1;',
+      '    // Packet 2: 4-byte backpressure stress [12, 34, 56, 78] -> 16\'h30EC',
+      '    exp_bytes[10]=8\'h12; exp_lasts[10]=0;',
+      '    exp_bytes[11]=8\'h34; exp_lasts[11]=0;',
+      '    exp_bytes[12]=8\'h56; exp_lasts[12]=0;',
+      '    exp_bytes[13]=8\'h78; exp_lasts[13]=1;',
+      '    exp_crcs[0] = 16\'h29B1;',
+      '    exp_crcs[1] = 16\'h04BF;',
+      '    exp_crcs[2] = 16\'h30EC;',
+      '',
+      '    // Test 1: Synchronous active-low reset check',
+      '    rst_n = 1\'b0; s_valid = 1\'b0; m_ready = 1\'b1;',
+      '    repeat (2) @(posedge clk);',
+      '    #1;',
+      '    if (m_valid !== 1\'b0 || s_ready !== 1\'b1 || pkt_count !== 8\'d0)',
+      '      fail_now("Reset invariants failed");',
+      '    @(negedge clk);',
+      '    rst_n = 1\'b1;',
+      '',
+      '    // Stream all 14 beats across 3 packets with mid-packet and m_last backpressure stalls on Packet 2',
+      '    for (cyc = 0; cyc < 60 && rx_idx < 14; cyc = cyc + 1) begin',
+      '      if (tx_idx < 14) begin',
+      '        s_valid = 1\'b1;',
+      '        s_data  = exp_bytes[tx_idx];',
+      '        s_last  = exp_lasts[tx_idx];',
+      '      end else begin',
+      '        s_valid = 1\'b0;',
+      '        s_data  = 8\'h00;',
+      '        s_last  = 1\'b0;',
+      '      end',
+      '',
+      '      if (rx_idx == 11 && !mid_stall_armed) begin',
+      '        mid_stall_armed = 1\'b1;',
+      '        stall_mid_left = 2;',
+      '      end',
+      '      if (rx_idx == 13 && !last_stall_armed) begin',
+      '        last_stall_armed = 1\'b1;',
+      '        stall_last_left = 3;',
+      '      end',
+      '      if (stall_mid_left > 0) m_ready = 1\'b0;',
+      '      else if (stall_last_left > 0) m_ready = 1\'b0;',
+      '      else m_ready = 1\'b1;',
+      '',
+      '      #2;',
+      '      if (m_valid === 1\'b1 && m_ready === 1\'b0 && rx_idx == 11 && stall_mid_left > 0) begin',
+      '        saw_mid_stall = 1\'b1;',
+      '        if (m_data !== 8\'h34 || m_last !== 1\'b0) fail_now("Mid-packet stall corrupted beat");',
+      '        stall_mid_left = stall_mid_left - 1;',
+      '      end else if (m_valid === 1\'b1 && m_ready === 1\'b0 && rx_idx == 13 && stall_last_left > 0) begin',
+      '        if (!saw_last_stall) begin',
+      '          saw_last_stall = 1\'b1;',
+      '          stalled_crc_hold = pkt_crc;',
+      '        end',
+      '        if (m_data !== 8\'h78 || m_last !== 1\'b1) fail_now("m_last stall corrupted final beat");',
+      '        if (pkt_crc !== 16\'h30EC || pkt_crc !== stalled_crc_hold) fail_now("pkt_crc unstable or wrong during m_last stall");',
+      '        if (pkt_count !== 8\'d2) fail_now("pkt_count incremented prematurely during m_last stall");',
+      '        stall_last_left = stall_last_left - 1;',
+      '      end',
+      '',
+      '      @(posedge clk);',
+      '      if (s_valid && s_ready && tx_idx < 14) begin',
+      '        tx_idx = tx_idx + 1;',
+      '      end',
+      '      if (m_valid && m_ready) begin',
+      '        if (m_data !== exp_bytes[rx_idx]) fail_now("Output m_data byte mismatch");',
+      '        if (m_last !== exp_lasts[rx_idx]) fail_now("Output m_last mismatch");',
+      '        if (m_last === 1\'b1) begin',
+      '          if (pkt_crc !== exp_crcs[pkt_idx]) fail_now("Packet CRC-16-CCITT-FALSE mismatch on m_last");',
+      '          pkt_idx = pkt_idx + 1;',
+      '        end',
+      '        rx_idx = rx_idx + 1;',
+      '      end',
+      '      @(negedge clk);',
+      '    end',
+      '',
+      '    s_valid = 1\'b0; s_last = 1\'b0; m_ready = 1\'b1;',
+      '    @(posedge clk); #1;',
+      '    if (rx_idx !== 14 || pkt_idx !== 3) fail_now("Incomplete stream reception");',
+      '    if (pkt_count !== 8\'d3) fail_now("Final pkt_count mismatch (expected 3)");',
+      '    if (!saw_mid_stall || !saw_last_stall) fail_now("Backpressure stall conditions did not trigger");',
+      '    if (m_valid !== 1\'b0) fail_now("Spurious duplicate beat emitted after last packet");',
+      '    $display("EXT_ORACLE_PASS: t4_axis_pkt_crc16 (14 beats, 3 packets, CRC=29B1/04BF/30EC, mid+last stalls verified)");',
+      '    $finish(0);',
+      '  end',
+      '',
+      '  initial begin #20000; $display("EXT_ORACLE_FAIL: timeout"); $finish(1); end',
+      'endmodule',
+      '',
+    ].join('\n');
+  }
+
   return null;
 }
 
@@ -440,10 +683,47 @@ export async function verifyCaseExternalOracle(caseId, caseDir) {
 
   const run = await runEdaCommand('vvp', [oracleOutRel], { cwd: caseDir, timeoutMs: 30000 });
   const output = `${run.stdout || ''}\n${run.stderr || ''}`.trim();
-  const passed = run.ok && /EXT_ORACLE_PASS:/i.test(output) && !/EXT_ORACLE_FAIL:/i.test(output);
+  const simPassed = run.ok && /EXT_ORACLE_PASS:/i.test(output) && !/EXT_ORACLE_FAIL:/i.test(output);
+  if (!simPassed) {
+    return {
+      ok: false,
+      reason: 'Simulation assertion failed',
+      rtlFiles,
+      output: output.slice(0, 1200),
+    };
+  }
+
+  // Independent 0-latch synthesis verification for t4_axis_pkt_crc16
+  if (caseId === 't4_axis_pkt_crc16') {
+    const yCheck = await resolveEdaTool('yosys');
+    if (yCheck.found) {
+      const isWsl = yCheck.backend === 'wsl';
+      const readCmds = rtlFiles
+        .map((f) => {
+          const p = isWsl && /^[A-Za-z]:[\\/]/.test(f) ? winPathToWsl(f) : f.replace(/\\/g, '/');
+          return `read_verilog -sv "${p.replace(/"/g, '\\"')}"`;
+        })
+        .join('; ');
+      const yRes = await runEdaCommand(
+        'yosys',
+        ['-p', `${readCmds}; hierarchy -check -top axis_crc16_checker; proc; opt; stat`],
+        { cwd: caseDir, timeoutMs: 30000 }
+      );
+      const yStats = parseYosysStatOutput(`${yRes.stdout || ''}\n${yRes.stderr || ''}`);
+      if (!yRes.ok || yStats.latch_count !== 0) {
+        return {
+          ok: false,
+          reason: `Yosys external 0-latch check failed (ok=${yRes.ok}, latches=${yStats.latch_count})`,
+          rtlFiles,
+          output: `${output}\n${(yRes.stderr || yRes.stdout || '').slice(-400)}`.slice(0, 1200),
+        };
+      }
+    }
+  }
+
   return {
-    ok: passed,
-    reason: passed ? 'EXT_ORACLE_PASS' : 'Simulation assertion failed',
+    ok: true,
+    reason: 'EXT_ORACLE_PASS',
     rtlFiles,
     output: output.slice(0, 1200),
   };
@@ -680,6 +960,13 @@ async function runSingleBenchCase(benchCase, caseDir, timeoutSec, runOpts) {
   const trace = extractTraceTelemetry(caseDir);
   const cost = summarizeWorkspaceCost(caseDir);
   const oracle = await verifyCaseExternalOracle(benchCase.id, caseDir);
+  const totalInputAll =
+    Number(cost.llm.uncachedInputTokens || 0) +
+    Number(cost.llm.cacheReadTokens || 0) +
+    Number(cost.llm.cacheWriteTokens || 0);
+  const cacheHitRatePct = totalInputAll > 0
+    ? Number(((Number(cost.llm.cacheReadTokens || 0) / totalInputAll) * 100).toFixed(2))
+    : 0;
 
   const record = {
     id: benchCase.id,
@@ -697,11 +984,12 @@ async function runSingleBenchCase(benchCase, caseDir, timeoutSec, runOpts) {
     allSimVerified: Array.isArray(state.subfunctions) && state.subfunctions.length > 0 && state.subfunctions.every((s) => s.sv_verified),
     externalOracleOk: oracle.ok,
     externalOracleReason: oracle.reason,
+    cacheHitRatePct,
     trace,
     cost,
   };
   console.error(
-    `[bench] ${benchCase.id} [cm=${runOpts.codeMode}, dm=${runOpts.decisionModel}]: status=${record.status}, oracle=${record.externalOracleOk}, time=${record.durationSec}s, steps=${cost.llm.steps}, tokens=${cost.llm.totalTokens}, liquidCalls=${cost.decisionModel.externalCalls}, liquidUsd=$${cost.decisionModel.billedCostUsd.toFixed(6)}, totalUsd=$${cost.totalBilledCostUsd.toFixed(5)}`
+    `[bench] ${benchCase.id} [cm=${runOpts.codeMode}, dm=${runOpts.decisionModel}]: status=${record.status}, oracle=${record.externalOracleOk}, time=${record.durationSec}s, steps=${cost.llm.steps}, cacheHit=${cacheHitRatePct}%, tokens=${cost.llm.totalTokens}, liquidCalls=${cost.decisionModel.externalCalls}, liquidUsd=$${cost.decisionModel.billedCostUsd.toFixed(6)}, totalUsd=$${cost.totalBilledCostUsd.toFixed(5)}`
   );
   return record;
 }

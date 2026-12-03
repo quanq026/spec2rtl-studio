@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-111111.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-111111.svg)](https://nodejs.org)
-[![Tests](https://img.shields.io/badge/Tests-32%2F32%20Passing-1a4be0.svg)](#kiểm-thử--xác-minh)
+[![Tests](https://img.shields.io/badge/Tests-33%2F33%20Passing-1a4be0.svg)](#kiểm-thử--xác-minh)
 [![EDA](https://img.shields.io/badge/EDA-Verilator%20%7C%20Icarus%20%7C%20Yosys%20%7C%20Quartus-111111.svg)](docs/ARCHITECTURE.md)
 
 [English](README.md) | **Tiếng Việt**
@@ -55,7 +55,7 @@ flowchart LR
   CP -.-> RA
 ```
 
-Xem chi tiết kỹ thuật tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) và [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md).
+Xem chi tiết kỹ thuật tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md) và đánh giá tối ưu Harness `v1.1.0` tại [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md).
 
 ---
 
@@ -91,7 +91,14 @@ Tất cả benchmark đều chạy khép kín ở chế độ headless với **c
 | Full Frontier (`m00`) | 100% Frontier (`gpt-5.6-terra`) | — | — | \$0.66654 | mốc chuẩn | PASS |
 | **Control Plane v2 Cascade** | **70% Economy (`gpt-6-luna low/med`) + 30% Frontier (`gpt-5.6-terra`)** | **256.99s** | **20** | **\$0.20188** | **-69.71%** | **PASS** |
 
-Xem báo cáo và câu lệnh tái lập đầy đủ tại [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+### 4. Benchmark Sạch Trên Bài Toán Mới — AXI-Stream Skid Buffer + CRC-16 (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
+
+| Cấu Hình | Thời Gian | Chênh Lệch | Số Bước | KV-Cache Hit | Output Tokens | Tổng Chi Phí (USD) | Chênh Lệch Chi Phí | Oracle |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `m00` (`Code=OFF · Dec=OFF`) | 596.49s | mốc chuẩn | 40 | 65.67% | 28,873 | \$0.03784 | mốc chuẩn | PASS (0 latch) |
+| **`m11` (`Code=ON · Control Plane v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latch)** |
+
+Xem báo cáo, phân tích SOTA Harness và câu lệnh tái lập đầy đủ tại [docs/BENCHMARKS.md](docs/BENCHMARKS.md) và [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md).
 
 ---
 
@@ -134,7 +141,7 @@ Truy cập `http://127.0.0.1:3080` để làm việc với giao diện Chat + Co
 ### 3. Kiểm Thử & Xác Minh
 
 ```bash
-# Chạy toàn bộ bộ test tự động (32 test cases)
+# Chạy toàn bộ bộ test tự động (33 test cases)
 npm test
 
 # Kiểm tra cấu hình runtime & danh sách model đã mở rộng

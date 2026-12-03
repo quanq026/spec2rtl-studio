@@ -748,9 +748,19 @@ export function decideComputeAllocation({
         const d = dictByName.get(String(sf.name || ''));
         return Boolean(d && isDictEntryCombinational(d) && Number(d.latency_cycles ?? 0) === 0);
       });
-    if (failures >= 1 || isWideOrMultiModule) {
+    const hasHandshakeOrMealySeq = subs.some((sf) => {
+      const d = dictByName.get(String(sf.name || ''));
+      return Boolean(
+        d && ((d.handshake && d.handshake !== 'none') || (!isDictEntryCombinational(d) && Number(d.latency_cycles ?? 1) === 0))
+      );
+    });
+    if (failures >= 1 || isWideOrMultiModule || hasHandshakeOrMealySeq) {
       target = COMPUTE_TIERS.workhorse_high;
-      reason = failures >= 1 ? 'golden_failure_high' : 'wide_or_multimodule_golden_oracle';
+      reason = failures >= 1
+        ? 'golden_failure_high'
+        : isWideOrMultiModule
+          ? 'wide_or_multimodule_golden_oracle'
+          : 'handshake_or_mealy_golden_oracle';
     } else if (allComb && subs.length <= 3 && maxPortWidth < 32) {
       target = COMPUTE_TIERS.economy_low;
       reason = 'comb_golden_oracle';

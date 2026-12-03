@@ -99,12 +99,18 @@ function loadModuleGoldenSpec(cwd, targetName) {
       de?.clock_domain ?? rawVec?.clock_domain,
       ports.filter((p) => p.dir !== 'OUTPUT')
     );
+    const latencyCycles = Number.isInteger(de?.latency_cycles)
+      ? de.latency_cycles
+      : Number.isInteger(rawVec?.latency_cycles)
+        ? rawVec.latency_cycles
+        : 1;
     return {
       top: de?.name || targetName,
       ports,
       vectors,
       clockDomain: clockDomain || 'combinational',
       resetPolarity: de?.reset_polarity || rawVec?.reset_polarity || 'none',
+      latencyCycles,
     };
   } catch {
     return null;
@@ -116,6 +122,28 @@ function loadModuleGoldenSpec(cwd, targetName) {
  */
 function toJsonSafe(val) {
   return JSON.parse(JSON.stringify(val ?? null));
+}
+
+function buildAutoVcdFailureSnippet(cwd, targetMod, rawOutput) {
+  if (!cwd) return '';
+  const candidates = [
+    targetMod ? path.join(cwd, STATE_DIR, `sim_${targetMod}.vcd`) : null,
+    path.join(cwd, 'sim.vcd'),
+  ].filter(Boolean);
+  const vcdPath = candidates.find((p) => fs.existsSync(p));
+  if (!vcdPath) return '';
+  try {
+    const stat = fs.statSync(vcdPath);
+    if (!stat.isFile() || stat.size === 0 || stat.size > 2 * 1024 * 1024) return '';
+    const vcdText = fs.readFileSync(vcdPath, 'utf8');
+    const cycleMatch = String(rawOutput || '').match(/\bcycle[=:\s#]+(\d+)/i);
+    const failCycle = cycleMatch ? Number(cycleMatch[1]) : null;
+    const vcdRes = inspectVcdDelta(vcdText, { failCycle, beforeCycles: 3, afterCycles: 1 });
+    if (!vcdRes?.ok || !vcdRes.markdown) return '';
+    return `[Auto-VCD Failure Window (${normalizeRelPath(cwd, vcdPath)})]\n${vcdRes.markdown.slice(0, 700)}`;
+  } catch {
+    return '';
+  }
 }
 
 const simLocksByCwd = new Map();
@@ -558,6 +586,15 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           if (/BLKSEQ/i.test(rawText)) hints.push('Hint: Use non-blocking <= inside clocked always @(posedge ...) blocks.');
           if (/COMBDLY/i.test(rawText)) hints.push('Hint: Use blocking = inside combinational always @(*)/always_comb blocks.');
           if (/STMTDLY/i.test(rawText)) hints.push('Hint: Remove #delay statements from synthesizable RTL files (keep delays only inside tb_*.sv).');
+          if (/%(?:Error|Warning)-(?:WIDTH|WIDTHEXPAND|WIDTHTRUNC)/i.test(rawText)) {
+            hints.push('Hint: Size literals and bit-slices explicitly to match left-hand operand bit width (Verilator -Wall WIDTH check).');
+          }
+          if (/%(?:Error|Warning)-(?:CASEINCOMPLETE|LATCH)/i.test(rawText)) {
+            hints.push('Hint: Assign default values to every signal at the top of always @(*) and include a default: branch in every case.');
+          }
+          if (/%(?:Error|Warning)-MULTIDRIVEN/i.test(rawText)) {
+            hints.push('Hint: Drive each reg/wire from exactly one always block or assign statement.');
+          }
         }
         return {
           ok: res.ok,
@@ -662,6 +699,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
             })
           );
           if (!sRes.ok) {
+            const vcdSnippet = buildAutoVcdFailureSnippet(cwd, targetMod, `${sRes.stdout || ''}\n${sRes.stderr || ''}`);
             return {
               ok: false,
               available: true,
@@ -669,7 +707,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
               backend: sRes.backend,
               exitCode: sRes.exitCode,
               generated_tb: generatedTbRel,
-              summary: [sRes.stdout, sRes.stderr, `[backend: ${sRes.backend || 'none'} | exit code: ${sRes.exitCode}]`]
+              summary: [sRes.stdout, sRes.stderr, vcdSnippet, `[backend: ${sRes.backend || 'none'} | exit code: ${sRes.exitCode}]`]
                 .filter(Boolean)
                 .join('\n')
                 .slice(0, 4000),
@@ -720,6 +758,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
               })
             );
             if (!osRes.ok || !/GOLDEN_ORACLE_PASS:/.test(osRes.stdout || '')) {
+              const vcdSnippet = buildAutoVcdFailureSnippet(cwd, goldenSpec.top, `${osRes.stdout || ''}\n${osRes.stderr || ''}`);
               return {
                 ok: false,
                 available: true,
@@ -731,6 +770,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
                   `Golden Oracle FAILED on "${goldenSpec.top}" (${goldenSpec.vectors.length} golden vectors — custom testbench gave false PASS):`,
                   osRes.stdout,
                   osRes.stderr,
+                  vcdSnippet,
                   `[backend: ${osRes.backend || 'none'} | exit code: ${osRes.exitCode || 2}]`,
                 ]
                   .filter(Boolean)
@@ -860,12 +900,29 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
         const script = `${readCmds}; hierarchy -check -top ${args.top}; proc; opt; stat`;
 
         const res = await runEdaCommand('yosys', ['-p', script], { cwd, timeoutMs: 30000, signal: exec?.signal });
-        const stats = parseYosysStatOutput([res.stdout, res.stderr].filter(Boolean).join('\n'));
+        const rawYosysOut = [res.stdout, res.stderr].filter(Boolean).join('\n');
+        const stats = parseYosysStatOutput(rawYosysOut);
         const latchFree = res.ok && stats.latch_count === 0;
+        const yosysHints = [];
+        if (!res.ok) {
+          if (/TOK_TYPEDEF/i.test(rawYosysOut)) {
+            yosysHints.push('[Yosys 0.9 Hint] Replace `typedef enum` with sized `localparam [W-1:0]` state constants.');
+          }
+          if (/TOK_LOGIC|unexpected TOK_ID,\s*expecting '='/i.test(rawYosysOut)) {
+            yosysHints.push('[Yosys 0.9 Hint] Avoid `localparam int`, `parameter int`, and `function automatic logic ... return`; use `localparam NAME = ...;` and Verilog-2001 `function [W-1:0] fn; input ...; begin fn = ...; end endfunction`.');
+          }
+          if (/unexpected TOK_INT|for\s*\(\s*int\b/i.test(rawYosysOut)) {
+            yosysHints.push('[Yosys 0.9 Hint] Declare `integer i;` outside the loop and write `for (i = 0; i < N; i = i + 1)`.');
+          }
+          if (/TOK_CONSTVAL|unsized|syntax error.*'0/i.test(rawYosysOut)) {
+            yosysHints.push('[Yosys 0.9 Hint] Replace unsized `\'0`/`\'1` with explicit width replication `{W{1\'b0}}`/`{W{1\'b1}}`.');
+          }
+        }
 
         const msg = [
           `Yosys Synthesis (${args.top}) [${res.backend}]: ok=${latchFree}, cells=${stats.cells_total}, dff=${stats.dff_count}, latches=${stats.latch_count}, wires=${stats.wires}`,
-          stats.latch_count > 0 ? `ERROR: Inferred ${stats.latch_count} latch(es)! Add default assignments in always_comb and else/default branches.` : '',
+          stats.latch_count > 0 ? `ERROR: Inferred ${stats.latch_count} latch(es)! Add default assignments in always @(*) and else/default branches.` : '',
+          ...yosysHints,
           res.stderr ? res.stderr.trim() : '',
           stats.latch_warnings?.length ? stats.latch_warnings.join('\n') : '',
         ]

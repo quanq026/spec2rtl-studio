@@ -432,6 +432,7 @@ export function generateGoldenVerilogTestbench(options = {}) {
   const ports = Array.isArray(options.ports) ? options.ports : [];
   const vectors = Array.isArray(options.vectors) ? options.vectors : [];
   const resetPolarity = String(options.resetPolarity || 'none').toLowerCase();
+  const latencyCycles = Number.isInteger(options.latencyCycles) ? options.latencyCycles : 1;
   const rawClockDomain = String(options.clockDomain || '').trim();
   const inputPorts = [];
   const outputPorts = [];
@@ -499,6 +500,22 @@ export function generateGoldenVerilogTestbench(options = {}) {
   const readInputVal = (v, portName) => v?.[portName] ?? v?.inputs?.[portName] ?? v?.in?.[portName];
   const readExpectedObj = (v) => v?.expected_outputs || v?.outputs || v?.expected || v?.out || null;
 
+  const isMealyClocked = Boolean(clockName && !explicitClock && latencyCycles === 0);
+  const syncResetActiveBit = resetPolarity === 'sync_active_low' ? '0' : resetPolarity === 'sync_active_high' ? '1' : null;
+  const syncResetPort = syncResetActiveBit
+    ? nonClockInputs.find((p) =>
+        syncResetActiveBit === '0'
+          ? /^(?:rst_n|reset_n|aresetn|preset_n|s_rst_n)$/i.test(p.name)
+          : /^(?:rst|reset|s_rst)$/i.test(p.name)
+      ) || nonClockInputs.find((p) => /rst|reset/i.test(p.name)) || null
+    : null;
+  const isSyncResetAsserted = (vec) => {
+    if (!syncResetPort || !syncResetActiveBit) return false;
+    const raw = readInputVal(vec, syncResetPort.name);
+    if (raw === undefined || raw === null) return false;
+    return formatGoldenVectorLiteralBits(raw, syncResetPort.width) === syncResetActiveBit;
+  };
+
   if (clockName) {
     const initClk = explicitClock ? formatGoldenVectorLiteralBits(readInputVal(vectors[0], clockName), 1) : '0';
     lines.push(`    ${clockName} = 1'b${initClk};`);
@@ -507,6 +524,10 @@ export function generateGoldenVerilogTestbench(options = {}) {
       lines.push(`    ${p.name} = ${formatGoldenVerilogLiteral(bits, p.width)};`);
     }
     lines.push('    #2;');
+    if (isMealyClocked && syncResetPort && vectors.length > 0 && !isSyncResetAsserted(vectors[0])) {
+      // Defensive init pulse so synchronous FFs leave X before first pre-edge Mealy sample
+      lines.push(`    ${syncResetPort.name} = 1'b${syncResetActiveBit}; #4; ${clockName} = 1'b1; #4; ${clockName} = 1'b0; #2;`);
+    }
   } else {
     for (const p of nonClockInputs) {
       lines.push(`    ${p.name} = ${formatGoldenVerilogLiteral('0'.repeat(p.width), p.width)};`);
@@ -556,6 +577,11 @@ export function generateGoldenVerilogTestbench(options = {}) {
         const cBit = formatGoldenVectorLiteralBits(readInputVal(vec, clockName), 1);
         lines.push(`    #5; ${clockName} = 1'b${cBit}; #5;`);
         emitChecks(ci, vec, ci < firstActiveClockCycle);
+      } else if (isMealyClocked && !(ci === 0 && isSyncResetAsserted(vec)) && vec?.sample_phase !== 'post_edge') {
+        // Mealy / latency_cycles=0 clocked module: sample y[t]=g(s[t],x[t]) pre-posedge (including mid-run sync reset!), then commit s[t+1]=f(s[t],x[t])
+        lines.push('    #8;');
+        emitChecks(ci, vec, false);
+        lines.push(`    ${clockName} = 1'b1; #8; ${clockName} = 1'b0; #2;`);
       } else {
         lines.push(`    #8; ${clockName} = 1'b1; #2;`);
         emitChecks(ci, vec, false);

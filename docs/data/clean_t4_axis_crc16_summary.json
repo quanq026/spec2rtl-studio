@@ -1,0 +1,106 @@
+{
+  "benchmark": {
+    "id": "t4_axis_pkt_crc16",
+    "name": "AXI-Stream Zero-Bubble Skid Buffer & CRC-16-CCITT Frame Checker (native_sv)",
+    "harnessVersion": "1.1.0",
+    "protocol": "Fresh isolated workspace per cell, zero reused telemetry, independent external Verilog oracle + Yosys 0-latch synthesis",
+    "generatedAt": "2026-12-03T08:01:40Z",
+    "modules": [
+      { "name": "crc16_ccitt_byte", "wave": 0, "type": "combinational" },
+      { "name": "axis_skid_reg", "wave": 0, "type": "sequential_mealy_valid_ready" },
+      { "name": "axis_crc16_checker", "wave": 1, "calls": ["axis_skid_reg", "crc16_ccitt_byte"], "type": "sequential_mealy_valid_ready" }
+    ]
+  },
+  "cells": {
+    "m00_off_off": {
+      "label": "Baseline (Code=OFF · Decision=OFF)",
+      "codeMode": "off",
+      "decisionModel": "off",
+      "status": "completed",
+      "externalOracleOk": true,
+      "externalOracleReason": "EXT_ORACLE_PASS",
+      "allSimVerified": true,
+      "allYosysVerified": true,
+      "latches": 0,
+      "durationSec": 596.49,
+      "steps": 40,
+      "parentSteps": 8,
+      "subagentSteps": 32,
+      "cacheHitRatePct": 65.67,
+      "uncachedInputTokens": 196454,
+      "cacheReadTokens": 375808,
+      "outputTokens": 28873,
+      "totalTokens": 601135,
+      "liquidCalls": 0,
+      "liquidCostUsd": 0,
+      "llmCostUsd": 0.03783998,
+      "totalBilledCostUsd": 0.03783998,
+      "byRoleSteps": {
+        "rtl-orchestrator": 8,
+        "spec-architect": 10,
+        "python-golden-coder": 13,
+        "rtl-workhorse": 9
+      },
+      "yosysStats": {
+        "crc16_ccitt_byte": { "dff": 0, "cells": 17, "latches": 0 },
+        "axis_skid_reg": { "dff": 3, "cells": 18, "latches": 0 },
+        "axis_crc16_checker": { "dff": 5, "cells": 45, "latches": 0 }
+      }
+    },
+    "m11_on_on_v11": {
+      "label": "Code Mode + Control Plane v2 + Harness v1.1.0",
+      "codeMode": "on",
+      "decisionModel": "on",
+      "status": "completed",
+      "externalOracleOk": true,
+      "externalOracleReason": "EXT_ORACLE_PASS",
+      "allSimVerified": true,
+      "allYosysVerified": true,
+      "latches": 0,
+      "durationSec": 395.96,
+      "steps": 30,
+      "parentSteps": 8,
+      "subagentSteps": 22,
+      "cacheHitRatePct": 71.0,
+      "uncachedInputTokens": 151414,
+      "cacheReadTokens": 370688,
+      "outputTokens": 18134,
+      "totalTokens": 540236,
+      "liquidCalls": 5,
+      "liquidCostUsd": 0.00017364,
+      "llmCostUsd": 0.02791528,
+      "totalBilledCostUsd": 0.02808892,
+      "controlPlane": {
+        "actions": 4,
+        "escalations": 0,
+        "abstentionStops": 0,
+        "byTier": {
+          "economy_low": 1,
+          "economy_medium": 1,
+          "workhorse_high": 1,
+          "frontier_xhigh": 1
+        }
+      },
+      "byRoleSteps": {
+        "rtl-orchestrator": 8,
+        "spec-architect": 3,
+        "python-golden-coder": 10,
+        "rtl-workhorse": 9
+      },
+      "yosysStats": {
+        "crc16_ccitt_byte": { "dff": 0, "cells": 17, "latches": 0 },
+        "axis_skid_reg": { "dff": 3, "cells": 23, "latches": 0 },
+        "axis_crc16_checker": { "dff": 5, "cells": 50, "latches": 0 }
+      }
+    }
+  },
+  "deltaM11VsM00": {
+    "wallTimePct": -33.62,
+    "speedupFactor": 1.51,
+    "stepsPct": -25.0,
+    "outputTokensPct": -37.19,
+    "totalTokensPct": -10.13,
+    "cacheHitRatePts": 5.33,
+    "totalCostPct": -25.77
+  }
+}

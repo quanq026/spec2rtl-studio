@@ -1387,6 +1387,21 @@ export function apply(ctx, config = {}) {
       }
     }
     applyAgentComputePolicy(agent, { cwd, role, trigger: 'created' });
+    // ACI Tool Schema Pruning: hide specialist-only EDA tools from orchestrator in strict multi-agent mode
+    if (
+      config?.strictMultiagent !== false &&
+      !isChildSubagent(agent) &&
+      (!role || role === 'rtl-orchestrator' || role === 'spec2rtl-orchestrator') &&
+      agent?.ctx?.tools?.restrict
+    ) {
+      try {
+        agent.ctx.tools.restrict({
+          deny: ['python_golden_test', 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_equiv', 'vcd_inspect', 'rtl_compare_cycles', 'rtl_rag_query'],
+        });
+      } catch {
+        // Non-fatal: role guard in tools.guard still enforces isolation.
+      }
+    }
     const res = await handleHookEvent('SessionStart', { source, agent_role: role }, cwd, { decisionRouter: router });
     studioEvents.emit('updated', { cwd });
     if (res.additionalContext) {
@@ -1513,9 +1528,18 @@ export function apply(ctx, config = {}) {
     }
 
     const state = loadState(cwd);
-    if (state.phase === PHASES.CODING || state.phase === PHASES.REFLECTION) {
+    const ragEligibleRole =
+      !role ||
+      role === 'rtl-workhorse' ||
+      role === 'coder-workhorse' ||
+      role === 'reflection-auditor' ||
+      role === 'cross-auditor' ||
+      role === 'subagent-worker';
+    if (ragEligibleRole && (state.phase === PHASES.CODING || state.phase === PHASES.REFLECTION)) {
+      const readySfs = getReadySubfunctions(state);
       const active = getActiveSubfunction(state);
-      const ragKey = `${state.phase}:${active?.name || 'none'}`;
+      const targetSfs = readySfs.length > 0 ? readySfs.slice(0, 3) : (active ? [active] : []);
+      const ragKey = `${state.phase}:${targetSfs.map((s) => s.name).join(',') || 'none'}`;
       let injectedSet = aid ? ragInjectedByAgent.get(aid) : null;
       if (!injectedSet && aid) {
         injectedSet = new Set();
@@ -1523,7 +1547,23 @@ export function apply(ctx, config = {}) {
         capCollection(ragInjectedByAgent, 256);
       }
       if (!injectedSet || !injectedSet.has(ragKey)) {
-        const query = [active?.name, promptText.slice(0, 140)].filter(Boolean).join(' ');
+        const dictRaw = readJsonSafe(path.join(cwd, STATE_DIR, DICT_FILE), null);
+        const dictByName = new Map(normalizeDictionaryEntries(dictRaw).map((e) => [e.name, e]));
+        const contractHints = targetSfs
+          .map((sf) => {
+            const de = dictByName.get(sf.name);
+            return [
+              sf.name,
+              de?.handshake && de.handshake !== 'none' ? de.handshake : '',
+              de?.functionality || '',
+              de?.reference || '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+          })
+          .join(' ')
+          .slice(0, 260);
+        const query = [contractHints || active?.name, promptText.slice(0, 140)].filter(Boolean).join(' ');
         if (query.trim()) {
           try {
             const rag = await retrieveHardwarePatterns(query, {

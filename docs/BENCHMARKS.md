@@ -17,6 +17,7 @@ Spec2RTL Studio ships with an automated closed-loop benchmark harness (`scripts/
 | `t1_nand_johnson` | Structural 6-NAND DFF + 3-bit Johnson Counter | 2 modules (Wave 0 → Wave 1) | Gate-level `nand` structural primitives, Cyclone II compatibility, async reset & wrap sequence |
 | `t2_sync_fifo` | Parameterized 8-bit × 16 Synchronous FIFO | 1 sequential module | Pointer wrap-around, full/empty edge flags, simultaneous read+write bypass |
 | `t3_aes128_round` | NIST FIPS-197 AES-128 Standard Cipher Round | 5 modules (4 Wave 0 leaves → Wave 1 top) | 128-bit column-major state matrix, S-Box LUT, ShiftRows, GF(2⁸) MixColumns, AddRoundKey |
+| `t4_axis_pkt_crc16` | AXI-Stream Zero-Bubble Skid Buffer & CRC-16-CCITT Frame Checker | 3 modules (2 Wave 0 leaves → Wave 1 top) | Combinational-bypass `valid/ready` backpressure (Mealy `latency_cycles=0`), mid-packet & `m_last` multi-cycle stalls, running CRC-16 (`0x1021`) |
 
 ---
 
@@ -56,6 +57,15 @@ Pairing an Economy pool (`cx/gpt-6-luna(low|medium)`) for orchestration and rout
 - **Total Cost**: `$0.20188` vs `$0.66654` full Frontier baseline (**-69.71% cost reduction**)
 - **Result**: `EXT_ORACLE_PASS` (0 latches)
 
+### 5. Clean Unseen Multi-Module Benchmark (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
+
+Fresh apples-to-apples run on the unseen 3-module **AXI-Stream Zero-Bubble Skid Buffer + CRC-16-CCITT Frame Checker** (zero reused prior numbers). Raw telemetry: [docs/data/clean_t4_axis_crc16_summary.json](data/clean_t4_axis_crc16_summary.json); full analysis: [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md).
+
+| Configuration | Wall Time | Time Delta | Steps | KV-Cache Hit | Output Tokens | Total Tokens | Liquid Spend | Total Cost (USD) | Cost Delta | Oracle |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `m00` (`Code=OFF · Dec=OFF`) | 596.49s | baseline | 40 | 65.67% | 28,873 | 601,135 | \$0.000000 | \$0.03784 | baseline | **PASS (0 latches)** |
+| **`m11` (`Code=ON · Control Plane v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **540,236** | **\$0.000174** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
+
 ---
 
 ## Reproducing Benchmarks
@@ -67,7 +77,10 @@ node scripts/run-benchmark.mjs --cases t1_nand_johnson,t2_sync_fifo --code-mode 
 # 2. Run 5-module AES-128 DAG
 node scripts/run-benchmark.mjs --cases t3_aes128_round --code-mode on --decision-model on
 
-# 3. Run Multi-Model Cascade evaluation
+# 3. Run unseen 3-module AXI-Stream Skid + CRC-16 benchmark (Harness v1.1.0)
+node scripts/run-benchmark.mjs --cases t4_axis_pkt_crc16 --code-mode on --decision-model on
+
+# 4. Run Multi-Model Cascade evaluation
 node scripts/run-benchmark.mjs --cases t2_sync_fifo --code-mode on --decision-model on \
   --economy-model "cx/gpt-6-luna(low)" --frontier-model "cx/gpt-5.6-terra"
 ```

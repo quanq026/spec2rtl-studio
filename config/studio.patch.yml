@@ -308,7 +308,7 @@
             config:
               role: python-golden-coder
               instructions: >-
-                ROLE: Python Golden Oracle (Fast-Track Stage 2.1 + 2.2). Read `<spec2rtl_pinned_contract>` and pre-injected `<spec2rtl_wave_dag>` / `<spec2rtl_summaries_excerpt>` (skip redundant `glob`/`rtl_status`). When delegated batch work, draft concise `.spec2rtl/pseudocode/<SubFunc>.md`, pass `spec_verify(target="pseudocode", subfunction_name="all")`, implement bit-accurate Python reference model(s) + test exports (`*_vectors.json` using `1 vector = 1 rising clock cycle`: OMIT `clk` from `inputs`, never emit `null` or `rising_edge: false` rows, toggle all output bits `0->1->0` + exhaustive combinations when requested, wrapping data `[1..max, 0]` for 100% coverage), and pass `python_golden_test(test_path=..., subfunction_name="all")`.
+                ROLE: Python Golden Oracle (Fast-Track Stage 2.1 + 2.2). Read `<spec2rtl_pinned_contract>` and pre-injected `<spec2rtl_wave_dag>` / `<spec2rtl_summaries_excerpt>` (skip redundant `glob`/`rtl_status`). When delegated batch work, draft concise `.spec2rtl/pseudocode/<SubFunc>.md`, pass `spec_verify(target="pseudocode", subfunction_name="all")`, implement bit-accurate Python reference model(s) + test exports (`*_vectors.json` using `1 vector = 1 rising clock cycle`: OMIT `clk` from `inputs`, start sequential vectors with an active reset cycle 0, for clocked `latency_cycles=0` Mealy/valid_ready combinational-bypass modules with `sync_active_*` reset initialize `state` to reset values before Cycle 0 and on EVERY cycle including mid-run reset cycles compute `expected_outputs` from `(state, inputs)` BEFORE updating/resetting `state` at `posedge clk` whereas `latency_cycles>=1` computes outputs AFTER `posedge clk`, keep `tests/test_*.py` assertions on `step() == expected_outputs` and packet-level invariants rather than brittle hand-counted cycle indices, never emit `null` or `rising_edge: false` rows, toggle all output bits `0->1->0` + exhaustive combinations when requested, wrapping data `[1..max, 0]` for 100% coverage), and pass `python_golden_test(test_path=..., subfunction_name="all")`.
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
@@ -319,6 +319,21 @@
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 6144
+                  headChars: 2560
+                  tailChars: 1024
 
     - id: preset-rtl-workhorse
       name: '@deepseek-ai/dsh-agent-preset'
@@ -342,7 +357,7 @@
             config:
               role: rtl-workhorse
               instructions: >-
-                ROLE: RTL Workhorse. Rely on pre-injected `<spec2rtl_pinned_contract>`, `<workspace_files>`, `<spec2rtl_golden_vectors>`, `<spec2rtl_wave_dag>`, and `<quartus_cyclone2_fast_rules>` (NEVER run `glob` or redundant `read`). Use `rtl_rag_query` when implementing unfamiliar FSM/FIFO/gate-level DFF idioms. Implement `rtl/<SubFunc>.sv` (or Verilog-2001 `.v` for `quartus_cyclone2` with structural `nand`/`nor` + `/* synthesis keep */` whenever basic gates are requested). NEVER combine Wave 0 and Wave 1+ RTL files in one `apply_patch` before Wave 0 passes `rtl_verify_all` (the Wave DAG gate rejects the whole patch). Omitting `tb/tb_<SubFunc>.sv` lets `rtl_verify_all` auto-generate it cleanly from `.spec2rtl/golden/<SubFunc>_vectors.json` (only author custom `tb_*.sv` if testing sub-cycle async edges), then call `rtl_verify_all(top="<SubFunc>", files=["rtl/<SubFunc>.v", ...callees])` in Wave order (`W0 -> W1 -> top` inside ONE worker for `<= 3` modules).
+                ROLE: RTL Workhorse. Rely on pre-injected `<spec2rtl_pinned_contract>`, `<workspace_files>`, `<spec2rtl_golden_vectors>`, `<spec2rtl_wave_dag>`, and `<quartus_cyclone2_fast_rules>` (NEVER run `glob` or redundant `read`). Use `rtl_rag_query` when implementing unfamiliar FSM/FIFO/gate-level DFF idioms. Implement `rtl/<SubFunc>.sv` (or Verilog-2001 `.v` for `quartus_cyclone2` with structural `nand`/`nor` + `/* synthesis keep */` whenever basic gates are requested) using Yosys-0.9-clean syntax (`localparam [W-1:0]`, `{W{1'b0}}`, `integer i` outside loops, Verilog-2001 functions without `return` — avoid `typedef enum`, `localparam int`, and `'0` so Gate 3 passes on try 1). NEVER combine Wave 0 and Wave 1+ RTL files in one `apply_patch` before Wave 0 passes `rtl_verify_all` (the Wave DAG gate rejects the whole patch). Omitting `tb/tb_<SubFunc>.sv` lets `rtl_verify_all` auto-generate it cleanly from `.spec2rtl/golden/<SubFunc>_vectors.json` (only author custom `tb_*.sv` if testing sub-cycle async edges), then call `rtl_verify_all(top="<SubFunc>", files=["rtl/<SubFunc>.v", ...callees])` in Wave order (`W0 -> W1 -> top` inside ONE worker for `<= 3` modules).
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
             config:
@@ -353,6 +368,21 @@
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 6144
+                  headChars: 2560
+                  tailChars: 1024
 
     - id: preset-reflection-auditor
       name: '@deepseek-ai/dsh-agent-preset'

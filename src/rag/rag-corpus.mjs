@@ -1,8 +1,9 @@
 /**
- * Curated Hardware Reference RAG Corpus (20 Synthesizable SystemVerilog IEEE 1800-2017 & C++ HLS Patterns)
+ * Curated Hardware Reference RAG Corpus (25 Synthesizable Verilog/SystemVerilog & C++ HLS Patterns)
  * + External HTTP/CLI Retriever Bridge (K <= 2, hard 1500ms timeout).
  *
- * Every built-in SV pattern is written to be clean under Verilator 4+, Icarus 11+ (-g2012), and Yosys 0.9+ (0 latches).
+ * Every built-in SV/Verilog pattern is verified clean under Verilator 4.038 (-Wall),
+ * Icarus Verilog 11.0 (-g2012), and Yosys 0.9+ (0 latches, zero TOK_TYPEDEF / localparam int / '0 traps).
  */
 
 import fs from 'node:fs';
@@ -12,20 +13,26 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+const GENERIC_RTL_STOPWORDS = new Set([
+  'clk', 'clock', 'rst', 'rst_n', 'reset', 'data', 'din', 'dout', 'in', 'out',
+  'input', 'output', 'valid', 'ready', 'module', 'top', 'logic', 'wire', 'reg',
+  'bit', 'bits', 'width', 'implement', 'design', 'verilog', 'systemverilog', 'wave',
+]);
+
 export const DEFAULT_RAG_PATTERNS = [
   {
     id: 'sv-sync-reset-fsm',
     flow: 'native_sv',
     tags: ['fsm', 'state', 'machine', 'control', 'ctrl', 'seq', 'zero_latch'],
-    title: 'Synthesizable 2-Block FSM (always_ff + always_comb with top defaults)',
-    notes: 'Assign next_state = state and default outputs at top of always_comb so Yosys infers 0 latches.',
-    code: `typedef enum logic [1:0] { ST_IDLE = 2'd0, ST_RUN = 2'd1, ST_DONE = 2'd2 } state_t;
-state_t state, next_state;
-always_ff @(posedge clk) begin
+    title: 'Synthesizable 2-Block FSM (Yosys-0.9 Clean localparam + always @(*))',
+    notes: 'Use sized localparam states (never typedef enum) and assign next_state = state and default outputs at top of always @(*) so Yosys infers 0 latches.',
+    code: `localparam [1:0] ST_IDLE = 2'd0, ST_RUN = 2'd1, ST_DONE = 2'd2;
+reg [1:0] state, next_state;
+always @(posedge clk) begin
   if (!rst_n) state <= ST_IDLE;
   else        state <= next_state;
 end
-always_comb begin
+always @(*) begin
   next_state = state;
   done_o = 1'b0;
   case (state)
@@ -41,19 +48,19 @@ end`,
     flow: 'native_sv',
     tags: ['fifo', 'queue', 'buffer', 'sync_fifo', 'wrap', 'pointer', 'full', 'empty', 'count'],
     title: 'Synchronous FIFO with MSB Wrap-Bit Pointers & Count',
-    notes: 'Handle simultaneous wr_en & rd_en without losing count; guard writes with !full and reads with !empty.',
-    code: `localparam int ADDR_W = $clog2(DEPTH);
-logic [DATA_W-1:0] mem [0:DEPTH-1];
-logic [ADDR_W:0] wr_ptr, rd_ptr;
+    notes: 'Handle simultaneous wr_en & rd_en without losing count; guard writes with !full and reads with !empty; use explicit zero replication instead of unsized tick-zero.',
+    code: `localparam ADDR_W = $clog2(DEPTH);
+reg [DATA_W-1:0] mem [0:DEPTH-1];
+reg [ADDR_W:0] wr_ptr, rd_ptr;
 assign empty = (wr_ptr == rd_ptr);
 assign full  = (wr_ptr[ADDR_W] != rd_ptr[ADDR_W]) && (wr_ptr[ADDR_W-1:0] == rd_ptr[ADDR_W-1:0]);
 assign count = wr_ptr - rd_ptr;
-always_ff @(posedge clk) begin
+always @(posedge clk) begin
   if (!rst_n) begin
-    wr_ptr <= '0; rd_ptr <= '0; dout <= '0;
+    wr_ptr <= {(ADDR_W+1){1'b0}}; rd_ptr <= {(ADDR_W+1){1'b0}}; dout <= {DATA_W{1'b0}};
   end else begin
-    if (wr_en && !full)  begin mem[wr_ptr[ADDR_W-1:0]] <= din; wr_ptr <= wr_ptr + 1'b1; end
-    if (rd_en && !empty) begin dout <= mem[rd_ptr[ADDR_W-1:0]]; rd_ptr <= rd_ptr + 1'b1; end
+    if (wr_en && !full)  begin mem[wr_ptr[ADDR_W-1:0]] <= din; wr_ptr <= wr_ptr + {{ADDR_W{1'b0}}, 1'b1}; end
+    if (rd_en && !empty) begin dout <= mem[rd_ptr[ADDR_W-1:0]]; rd_ptr <= rd_ptr + {{ADDR_W{1'b0}}, 1'b1}; end
   end
 end`,
   },
@@ -63,28 +70,40 @@ end`,
     tags: ['async', 'fifo', 'cdc', 'gray', 'synchronizer', 'dual_clock'],
     title: 'Asynchronous Dual-Clock Gray-Code FIFO Synchronizer Core',
     notes: 'Convert binary pointer to Gray code (bin ^ (bin >> 1)) before 2-FF CDC sync.',
-    code: `logic [ADDR_W:0] wr_bin, wr_gray, wr_gray_sync1, wr_gray_sync2;
+    code: `reg [ADDR_W:0] wr_bin, wr_gray_sync1, wr_gray_sync2;
+wire [ADDR_W:0] wr_gray;
 assign wr_gray = wr_bin ^ (wr_bin >> 1);
-always_ff @(posedge rd_clk) begin
-  if (!rd_rst_n) begin wr_gray_sync1 <= '0; wr_gray_sync2 <= '0; end
-  else begin wr_gray_sync1 <= wr_gray; wr_gray_sync2 <= wr_gray_sync1; end
+always @(posedge rd_clk) begin
+  if (!rd_rst_n) begin
+    wr_gray_sync1 <= {(ADDR_W+1){1'b0}};
+    wr_gray_sync2 <= {(ADDR_W+1){1'b0}};
+  end else begin
+    wr_gray_sync1 <= wr_gray;
+    wr_gray_sync2 <= wr_gray_sync1;
+  end
 end`,
   },
   {
     id: 'sv-axis-skid-buffer',
     flow: 'native_sv',
-    tags: ['axi', 'axis', 'valid', 'ready', 'skid', 'handshake', 'backpressure', 'pipeline'],
+    tags: ['axi', 'axis', 'valid_ready', 'skid', 'handshake', 'backpressure', 'pipeline'],
     title: 'AXI-Stream Zero-Bubble Skid Buffer (Valid/Ready Backpressure)',
-    notes: 'Breaks combinational ready path while maintaining 100% throughput when stalled.',
-    code: `logic [W-1:0] skid_data;
-logic skid_valid;
+    notes: 'Breaks combinational ready path while preserving every beat across stalls without drops or duplicates.',
+    code: `reg [W-1:0] skid_data;
+reg skid_valid;
 assign s_ready = !skid_valid;
 assign m_valid = skid_valid || s_valid;
 assign m_data  = skid_valid ? skid_data : s_data;
-always_ff @(posedge clk) begin
-  if (!rst_n) begin skid_valid <= 1'b0; skid_data <= '0; end
-  else if (s_valid && s_ready && !m_ready) begin skid_valid <= 1'b1; skid_data <= s_data; end
-  else if (skid_valid && m_ready) begin skid_valid <= 1'b0; end
+always @(posedge clk) begin
+  if (!rst_n) begin
+    skid_valid <= 1'b0;
+    skid_data  <= {W{1'b0}};
+  end else if (s_valid && s_ready && !m_ready) begin
+    skid_valid <= 1'b1;
+    skid_data  <= s_data;
+  end else if (skid_valid && m_ready) begin
+    skid_valid <= 1'b0;
+  end
 end`,
   },
   {
@@ -92,15 +111,15 @@ end`,
     flow: 'native_sv',
     tags: ['apb', 'apb3', 'register', 'regfile', 'bus', 'psel', 'penable', 'pready'],
     title: 'APB3 Register File Slave with Combinational Read Mux',
-    notes: 'Avoid latches in pslverr/prdata by defaulting both before case.',
-    code: `logic [31:0] ctrl_reg, status_reg;
+    notes: 'Avoid latches in pslverr/prdata by defaulting both before case in always @(*).',
+    code: `reg [31:0] ctrl_reg, status_reg;
 assign pready = 1'b1;
 assign pslverr = 1'b0;
-always_ff @(posedge pclk) begin
+always @(posedge pclk) begin
   if (!preset_n) ctrl_reg <= 32'h0;
   else if (psel && penable && pwrite && (paddr[7:2] == 6'h00)) ctrl_reg <= pwdata;
 end
-always_comb begin
+always @(*) begin
   prdata = 32'h0;
   case (paddr[7:2])
     6'h00: prdata = ctrl_reg;
@@ -116,14 +135,15 @@ end`,
     title: 'UART 8N1 Transmitter with Parameterized CLKS_PER_BIT Baud Counter',
     notes: 'Register tx_line in IDLE=1, send start=0, 8 LSB-first data bits, stop=1.',
     code: `// IDLE=0, START=1, DATA=2, STOP=3
-always_ff @(posedge clk) begin
-  if (!rst_n) begin state <= 2'd0; clk_cnt <= '0; bit_idx <= 3'd0; tx <= 1'b1; busy <= 1'b0; end
+always @(posedge clk) begin
+  if (!rst_n) begin state <= 2'd0; clk_cnt <= {CNT_W{1'b0}}; bit_idx <= 3'd0; tx <= 1'b1; busy <= 1'b0; end
   else begin
     case (state)
-      2'd0: begin tx <= 1'b1; busy <= 1'b0; if (tx_start) begin shift_reg <= tx_data; busy <= 1'b1; clk_cnt <= '0; state <= 2'd1; end end
-      2'd1: begin tx <= 1'b0; if (clk_cnt == CLKS_PER_BIT-1) begin clk_cnt <= '0; bit_idx <= 3'd0; state <= 2'd2; end else clk_cnt <= clk_cnt + 1'b1; end
-      2'd2: begin tx <= shift_reg[bit_idx]; if (clk_cnt == CLKS_PER_BIT-1) begin clk_cnt <= '0; if (bit_idx == 3'd7) state <= 2'd3; else bit_idx <= bit_idx + 1'b1; end else clk_cnt <= clk_cnt + 1'b1; end
-      2'd3: begin tx <= 1'b1; if (clk_cnt == CLKS_PER_BIT-1) begin clk_cnt <= '0; state <= 2'd0; end else clk_cnt <= clk_cnt + 1'b1; end
+      2'd0: begin tx <= 1'b1; busy <= 1'b0; if (tx_start) begin shift_reg <= tx_data; busy <= 1'b1; clk_cnt <= {CNT_W{1'b0}}; state <= 2'd1; end end
+      2'd1: begin tx <= 1'b0; if (clk_cnt == CLKS_PER_BIT-1) begin clk_cnt <= {CNT_W{1'b0}}; bit_idx <= 3'd0; state <= 2'd2; end else clk_cnt <= clk_cnt + 1'b1; end
+      2'd2: begin tx <= shift_reg[bit_idx]; if (clk_cnt == CLKS_PER_BIT-1) begin clk_cnt <= {CNT_W{1'b0}}; if (bit_idx == 3'd7) state <= 2'd3; else bit_idx <= bit_idx + 3'd1; end else clk_cnt <= clk_cnt + 1'b1; end
+      2'd3: begin tx <= 1'b1; if (clk_cnt == CLKS_PER_BIT-1) begin clk_cnt <= {CNT_W{1'b0}}; state <= 2'd0; end else clk_cnt <= clk_cnt + 1'b1; end
+      default: state <= 2'd0;
     endcase
   end
 end`,
@@ -134,8 +154,8 @@ end`,
     tags: ['uart', 'rx', 'receiver', 'baud', 'serial', '8n1', 'uart_rx'],
     title: 'UART 8N1 Receiver with Mid-Bit Sampling & 2-FF Input Sync',
     notes: 'Synchronize async rx input via 2 FFs; verify start bit low at CLKS_PER_BIT/2.',
-    code: `logic rx_s1, rx_s2;
-always_ff @(posedge clk) begin
+    code: `reg rx_s1, rx_s2;
+always @(posedge clk) begin
   if (!rst_n) begin rx_s1 <= 1'b1; rx_s2 <= 1'b1; end
   else begin rx_s1 <= rx; rx_s2 <= rx_s1; end
 end
@@ -147,7 +167,7 @@ end
     tags: ['spi', 'master', 'sclk', 'mosi', 'miso', 'cs_n', 'shift'],
     title: 'SPI Master Mode-0 (CPOL=0, CPHA=0) Byte Shifter',
     notes: 'Launch MOSI cleanly before rising edge, capture MISO cleanly on rising edge.',
-    code: `always_ff @(posedge clk) begin
+    code: `always @(posedge clk) begin
   if (!rst_n) begin cs_n <= 1'b1; sclk <= 1'b0; bit_cnt <= 3'd7; done <= 1'b0; end
   else begin
     done <= 1'b0;
@@ -156,7 +176,7 @@ end
       else begin
         sclk <= 1'b0;
         if (bit_cnt == 3'd0) begin cs_n <= 1'b1; done <= 1'b1; end
-        else begin bit_cnt <= bit_cnt - 1'b1; tx_shift <= {tx_shift[6:0], 1'b0}; end
+        else begin bit_cnt <= bit_cnt - 3'd1; tx_shift <= {tx_shift[6:0], 1'b0}; end
       end
     end
   end
@@ -168,23 +188,24 @@ end`,
     tags: ['arbiter', 'round_robin', 'grant', 'priority', 'mask'],
     title: 'Parameterized Round-Robin Arbiter with Mask Pointer',
     notes: 'Use req_masked = req & mask; fallback to unmasked req when req_masked == 0.',
-    code: `logic [N-1:0] mask, req_masked, grant_masked, grant_raw;
-assign req_masked = req & mask;
-assign grant_raw = req & (~req + 1'b1);
-assign grant_masked = req_masked & (~req_masked + 1'b1);
-assign grant = (|req_masked) ? grant_masked : grant_raw;
+    code: `reg [N-1:0] mask;
+wire [N-1:0] req_masked, grant_masked, grant_raw;
+assign req_masked   = req & mask;
+assign grant_raw    = req & (~req + {{(N-1){1'b0}}, 1'b1});
+assign grant_masked = req_masked & (~req_masked + {{(N-1){1'b0}}, 1'b1});
+assign grant        = (|req_masked) ? grant_masked : grant_raw;
 // Rotate mask on (|grant) so bits above winning grant keep priority next cycle.`,
   },
   {
     id: 'sv-pipeline-valid-chain',
     flow: 'native_sv',
-    tags: ['pipeline', 'latency', 'valid', 'mac', 'adder', 'mul', 'datapath'],
+    tags: ['pipeline', 'latency', 'mac', 'adder', 'mul', 'datapath'],
     title: 'Multi-Cycle Pipelined Datapath with Valid Shift Register',
-    notes: 'Keep valid shift chain depth equal to declared `latency_cycles` in info_dictionary.json.',
-    code: `logic [LAT-1:0] valid_pipe;
-always_ff @(posedge clk) begin
+    notes: 'Keep valid shift chain depth equal to declared latency_cycles in info_dictionary.json.',
+    code: `reg [LAT-1:0] valid_pipe;
+always @(posedge clk) begin
   if (!rst_n) begin
-    valid_pipe <= '0; stage1 <= '0; dout <= '0;
+    valid_pipe <= {LAT{1'b0}}; stage1 <= {SW{1'b0}}; dout <= {DW{1'b0}};
   end else if (ce) begin
     valid_pipe <= {valid_pipe[LAT-2:0], valid_in};
     stage1 <= a_in * b_in;
@@ -199,10 +220,10 @@ assign valid_out = valid_pipe[LAT-1];`,
     tags: ['alu', 'saturate', 'signed', 'fixed_point', 'overflow', 'comb'],
     title: 'Zero-Latch Saturating Signed Adder/ALU (Combinational)',
     notes: 'Check MSB carry/overflow bit before clamping to MAX_POS / MIN_NEG.',
-    code: `logic signed [W:0] ext_sum;
-localparam logic signed [W-1:0] MAX_POS = {1'b0, {(W-1){1'b1}}};
-localparam logic signed [W-1:0] MIN_NEG = {1'b1, {(W-1){1'b0}}};
-always_comb begin
+    code: `reg signed [W:0] ext_sum;
+localparam signed [W-1:0] MAX_POS = {1'b0, {(W-1){1'b1}}};
+localparam signed [W-1:0] MIN_NEG = {1'b1, {(W-1){1'b0}}};
+always @(*) begin
   ext_sum = {a[W-1], a} + {b[W-1], b};
   if (ext_sum[W] != ext_sum[W-1]) out = ext_sum[W] ? MIN_NEG : MAX_POS;
   else out = ext_sum[W-1:0];
@@ -213,13 +234,14 @@ end`,
     flow: 'native_sv',
     tags: ['lzc', 'leading_zero', 'priority', 'encoder', 'comb'],
     title: 'Synthesizable Priority Loop Encoder / Leading-Zero Counter',
-    notes: 'Reverse-iterate or use found flag with explicit default inside always_comb.',
-    code: `always_comb begin
+    notes: 'Declare integer i outside always @(*) and set explicit defaults to avoid latches in Yosys 0.9.',
+    code: `integer i;
+always @(*) begin
   lzc = W[CW-1:0];
   all_zero = 1'b1;
-  for (int i = 0; i < W; i++) begin
+  for (i = 0; i < W; i = i + 1) begin
     if (din[i]) begin
-      lzc = (W - 1 - i);
+      lzc = W[CW-1:0] - 1'b1 - i[CW-1:0];
       all_zero = 1'b0;
     end
   end
@@ -231,8 +253,8 @@ end`,
     tags: ['bram', 'ram', 'memory', 'sram', 'single_port'],
     title: 'Synchronous Single-Port BRAM Inferred Pattern (Write-First / Read-First)',
     notes: 'Never reset an entire large BRAM array with rst_n; only reset control/output if needed.',
-    code: `logic [DATA_W-1:0] mem [0:DEPTH-1];
-always_ff @(posedge clk) begin
+    code: `reg [DATA_W-1:0] mem [0:DEPTH-1];
+always @(posedge clk) begin
   if (we) mem[addr] <= wdata;
   rdata <= mem[addr];
 end`,
@@ -241,31 +263,37 @@ end`,
     id: 'sv-aes-subbytes-rom',
     flow: 'native_sv',
     tags: ['aes', 'subbytes', 'sbox', 'lut', 'rom', 'crypto', 'gf256'],
-    title: 'AES FIPS-197 Pure Combinational 256-Entry S-Box Lookup Function',
-    notes: 'Use automatic function with complete 256-entry case + default so Yosys synthesizes pure ROM LUT with 0 latches.',
-    code: `function automatic logic [7:0] aes_sbox(input logic [7:0] x);
-  case (x)
-    8'h00: return 8'h63; 8'h01: return 8'h7c; 8'h02: return 8'h77; 8'h03: return 8'h7b;
-    // ... complete all 256 entries per FIPS-197 Fig. 7 ...
-    default: return 8'h00;
-  endcase
+    title: 'AES FIPS-197 Pure Combinational 256-Entry S-Box Lookup Function (Yosys-0.9 Clean)',
+    notes: 'Use Verilog-2001 function assigning function name directly (no return keyword) with complete 256-entry case + default so Yosys synthesizes pure ROM LUT with 0 latches.',
+    code: `function [7:0] aes_sbox;
+  input [7:0] x;
+  begin
+    case (x)
+      8'h00: aes_sbox = 8'h63; 8'h01: aes_sbox = 8'h7c; 8'h02: aes_sbox = 8'h77; 8'h03: aes_sbox = 8'h7b;
+      // ... complete all 256 entries per FIPS-197 Fig. 7 ...
+      default: aes_sbox = 8'h00;
+    endcase
+  end
 endfunction`,
   },
   {
     id: 'sv-aes-mixcolumns-xtime',
     flow: 'native_sv',
     tags: ['aes', 'mixcolumns', 'xtime', 'gf256', 'crypto'],
-    title: 'AES GF(2^8) xtime & MixColumns Pure Combinational Network',
-    notes: 'xtime multiplies by {02} mod (x^8 + x^4 + x^3 + x + 1): (b << 1) ^ (b[7] ? 8\'h1b : 8\'h00).',
-    code: `function automatic logic [7:0] xtime(input logic [7:0] b);
-  return {b[6:0], 1'b0} ^ (b[7] ? 8'h1b : 8'h00);
+    title: 'AES GF(2^8) xtime & MixColumns Pure Combinational Network (Yosys-0.9 Clean)',
+    notes: 'xtime multiplies by {02} mod (x^8 + x^4 + x^3 + x + 1): {b[6:0], 1\'b0} ^ (b[7] ? 8\'h1b : 8\'h00).',
+    code: `function [7:0] xtime;
+  input [7:0] b;
+  begin
+    xtime = {b[6:0], 1'b0} ^ (b[7] ? 8'h1b : 8'h00);
+  end
 endfunction
 // col_out0 = xtime(a0) ^ (xtime(a1) ^ a1) ^ a2 ^ a3;`,
   },
   {
     id: 'sv-aes-shiftrows-addroundkey',
     flow: 'native_sv',
-    tags: ['aes', 'shiftrows', 'addroundkey', 'state', 'aesround', 'crypto'],
+    tags: ['aes', 'shiftrows', 'addroundkey', 'aesround', 'crypto'],
     title: 'AES ShiftRows & AddRoundKey 128-Bit Column-Major Bit Slice',
     notes: 'Keep byte ordering consistent across Python golden model & RTL (byte 0 at [127:120] vs [7:0] MUST match info_dictionary.json).',
     code: `// If byte i occupies big-endian slice state[127 - 8*i -: 8]:
@@ -278,8 +306,8 @@ endfunction
     tags: ['edge', 'debounce', 'sync', 'pulse', 'detector'],
     title: 'Rising/Falling Edge Pulse Detector & Glitch-Safe Counter',
     notes: 'Double-flop asynchronous inputs before edge detection (d1 & ~d2).',
-    code: `logic s1, s2, s3;
-always_ff @(posedge clk) begin
+    code: `reg s1, s2, s3;
+always @(posedge clk) begin
   if (!rst_n) begin s1 <= 1'b0; s2 <= 1'b0; s3 <= 1'b0; end
   else begin s1 <= sig_i; s2 <= s1; s3 <= s2; end
 end
@@ -289,14 +317,72 @@ assign rise_pulse = s2 && !s3;`,
     id: 'sv-crc32-bytewise',
     flow: 'native_sv',
     tags: ['crc', 'crc32', 'checksum', 'lfsr', 'xor'],
-    title: 'Synthesizable Bit/Byte-Wise CRC Step Function (Zero Latch)',
-    notes: 'Implement bit-loop unrolled in automatic function or always_comb with fixed loop bounds.',
-    code: `function automatic logic [31:0] crc8_step(input logic [31:0] crc_in, input logic [7:0] data_byte);
-  logic [31:0] c;
-  c = crc_in ^ {24'h0, data_byte};
-  for (int i = 0; i < 8; i++) c = c[0] ? ((c >> 1) ^ 32'hEDB88320) : (c >> 1);
-  return c;
+    title: 'Synthesizable Bit/Byte-Wise CRC Step Function (Yosys-0.9 Zero Latch)',
+    notes: 'Unroll fixed 8-bit loop inside Verilog-2001 function with integer i and assign function name (no return keyword).',
+    code: `function [31:0] crc8_step;
+  input [31:0] crc_in;
+  input [7:0]  data_byte;
+  reg [31:0] c;
+  integer i;
+  begin
+    c = crc_in ^ {24'h0, data_byte};
+    for (i = 0; i < 8; i = i + 1)
+      c = c[0] ? ((c >> 1) ^ 32'hEDB88320) : (c >> 1);
+    crc8_step = c;
+  end
 endfunction`,
+  },
+  {
+    id: 'sv-crypto-word-rot-schedule',
+    flow: 'native_sv',
+    tags: ['sha', 'sha256', 'hmac', 'hash', 'rotr', 'rotate', 'schedule', 'digest', 'crypto'],
+    title: '32-Bit Big-Endian Word Rotate & Modular Schedule Step (Yosys-0.9 Clean)',
+    notes: 'Use explicit bit-concatenation rotates {x[N-1:0], x[31:N]} and 32-bit wrap-around addition for zero-latch hash/message schedules.',
+    code: `function [31:0] rotr32;
+  input [31:0] x;
+  input [4:0]  sh;
+  begin
+    rotr32 = (x >> sh) | (x << (6'd32 - {1'b0, sh}));
+  end
+endfunction
+// Fixed rotate idiom (zero barrel-shifter overhead): wire [31:0] r7 = {w[6:0], w[31:7]};
+// Modular 32-bit add: wire [31:0] w_next = w_m16 + s0 + w_m7 + s1;`,
+  },
+  {
+    id: 'sv-modarith-add-sub-fsm',
+    flow: 'native_sv',
+    tags: ['modular', 'modadd', 'modmul', 'montgomery', 'ecc', 'dsa', 'dss', 'rsa', 'bignum', 'crypto'],
+    title: 'Carry-Safe Modular Add/Sub & Iterative Shift-Add Multiplier Skeleton',
+    notes: 'Extend operands by 1 MSB bit ({1\'b0, a} + {1\'b0, b}) before comparing >= mod_p so overflow never truncates.',
+    code: `wire [W:0] sum_ext = {1'b0, a} + {1'b0, b};
+wire [W:0] sum_red = (sum_ext >= {1'b0, mod_p}) ? (sum_ext - {1'b0, mod_p}) : sum_ext;
+assign mod_sum = sum_red[W-1:0];
+// Iterative shift-add modular multiply: shift acc = (acc << 1) mod p, add a mod p when b_bit==1 across W cycles.`,
+  },
+  {
+    id: 'sv-pwm-prescaler-timer',
+    flow: 'native_sv',
+    tags: ['pwm', 'timer', 'prescaler', 'duty', 'period', 'counter', 'compare'],
+    title: 'Prescaler Divider & Shadow-Buffered Glitch-Free PWM Comparator',
+    notes: 'Reload duty/period shadow registers on period wrap so mid-cycle writes never glitch the PWM output.',
+    code: `always @(posedge clk) begin
+  if (!rst_n) begin
+    pre_cnt <= {PW{1'b0}}; period_cnt <= {TW{1'b0}}; duty_shd <= {TW{1'b0}}; pwm_out <= 1'b0;
+  end else if (en) begin
+    if (pre_cnt >= prescale) begin
+      pre_cnt <= {PW{1'b0}};
+      if (period_cnt >= period_cfg) begin
+        period_cnt <= {TW{1'b0}};
+        duty_shd   <= duty_cfg;
+      end else begin
+        period_cnt <= period_cnt + {{(TW-1){1'b0}}, 1'b1};
+      end
+    end else begin
+      pre_cnt <= pre_cnt + {{(PW-1){1'b0}}, 1'b1};
+    end
+    pwm_out <= (period_cnt < duty_shd);
+  end
+end`,
   },
   {
     id: 'sv-selfcheck-tb-vcd',
@@ -306,7 +392,7 @@ endfunction`,
     notes: 'Always assert tb_fail=1 on first mismatch BEFORE $fatal so vcd_inspect pinpoints failCycle.',
     code: `\`timescale 1ns/1ps
 module tb_mod;
-  logic clk = 1'b0, rst_n = 1'b0, tb_fail = 1'b0;
+  reg clk = 1'b0, rst_n = 1'b0, tb_fail = 1'b0;
   always #5 clk = ~clk;
   initial begin
     $dumpfile("sim.vcd");
@@ -476,24 +562,42 @@ function scorePattern(pattern, queryTokens, targetFlow) {
   } else {
     return -1;
   }
-  const haystack = new Set([
+  const primarySet = new Set([
     ...(Array.isArray(pattern.tags) ? pattern.tags.map((t) => String(t).toLowerCase()) : []),
     ...tokenize(pattern.title),
     ...tokenize(pattern.id),
   ]);
+  const notesSet = new Set(tokenize(pattern.notes));
+
   let overlap = 0;
+  const seenQuery = new Set();
   for (const qt of queryTokens) {
-    if (haystack.has(qt)) overlap += 2;
-    else {
-      for (const h of haystack) {
-        if (h.includes(qt) || qt.includes(h)) {
-          overlap += 1;
+    if (seenQuery.has(qt)) continue;
+    seenQuery.add(qt);
+    const isStop = GENERIC_RTL_STOPWORDS.has(qt);
+    const exactW = isStop ? 0.2 : 2.0;
+    const subW = isStop ? 0.1 : 1.0;
+    const noteW = isStop ? 0.05 : 0.5;
+
+    if (primarySet.has(qt)) {
+      overlap += exactW;
+      continue;
+    }
+    let matchedSub = false;
+    if (!isStop && qt.length >= 3) {
+      for (const h of primarySet) {
+        if (h.length >= 3 && (h.includes(qt) || qt.includes(h))) {
+          overlap += subW;
+          matchedSub = true;
           break;
         }
       }
     }
+    if (!matchedSub && notesSet.has(qt)) {
+      overlap += noteW;
+    }
   }
-  return overlap > 0 ? overlap + flowBoost : 0;
+  return overlap >= 1.0 ? overlap + flowBoost : 0;
 }
 
 export async function retrieveHardwarePatterns(query, options = {}) {

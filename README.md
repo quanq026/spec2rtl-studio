@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-111111.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-111111.svg)](https://nodejs.org)
-[![Tests](https://img.shields.io/badge/Tests-32%2F32%20Passing-1a4be0.svg)](#verification--tests)
+[![Tests](https://img.shields.io/badge/Tests-33%2F33%20Passing-1a4be0.svg)](#verification--tests)
 [![EDA](https://img.shields.io/badge/EDA-Verilator%20%7C%20Icarus%20%7C%20Yosys%20%7C%20Quartus-111111.svg)](docs/ARCHITECTURE.md)
 
 **English** | [Tiếng Việt](README.vi.md)
@@ -55,7 +55,7 @@ flowchart LR
   CP -.-> RA
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full state machine, 7 role presets, and 11 native EDA tools, and [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md) for the control-plane design.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full state machine, 7 role presets, and 11 native EDA tools, [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md) for the control-plane design, and [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md) for the `v1.1.0` SOTA harness engineering audit.
 
 ---
 
@@ -91,7 +91,14 @@ All benchmarks below were executed end-to-end in headless mode against **real WS
 | Full Frontier Baseline (`m00`) | 100% Frontier (`gpt-5.6-terra`) | — | — | \$0.66654 | baseline | PASS |
 | **Control Plane v2 Cascade** | **70% Economy (`gpt-6-luna low/med`) + 30% Frontier (`gpt-5.6-terra`)** | **256.99s** | **20** | **\$0.20188** | **-69.71%** | **PASS** |
 
-Full raw JSON data and reproduction commands are documented in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and stored in [docs/data/](docs/data/).
+### 4. Clean Unseen Benchmark — AXI-Stream Zero-Bubble Skid + CRC-16 (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
+
+| Configuration | Wall Time | Delta | Steps | KV-Cache Hit | Output Tokens | Total Cost (USD) | Cost Delta | Oracle |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `m00` (`Code=OFF · Dec=OFF`) | 596.49s | baseline | 40 | 65.67% | 28,873 | \$0.03784 | baseline | PASS (0 latches) |
+| **`m11` (`Code=ON · Control Plane v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
+
+Full raw JSON data and reproduction commands are documented in [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md), and [docs/data/](docs/data/).
 
 ---
 
@@ -172,7 +179,7 @@ Run the full automated verification suite (state machine, DAG validator, VCD for
 npm test
 ```
 
-Expected output: **`32/32 tests passing` (`0` failures)**.
+Expected output: **`33/33 tests passing` (`0` failures)**.
 
 ---
 
@@ -196,7 +203,7 @@ spec2rtl-studio/
 ├── docs/                            # Architecture, Benchmarks, Control Plane docs, assets & raw JSON data
 ├── patches/                         # Minimal upstream UI no-workspace patch
 ├── scripts/                         # Runtime setup, benchmark runner, PowerShell & WSL EDA helpers
-├── tests/                           # 32-test automated verification suite
+├── tests/                           # 33-test automated verification suite
 └── .github/workflows/ci.yml         # Automated Node 24 syntax, manifest & core smoke CI
 ```
 

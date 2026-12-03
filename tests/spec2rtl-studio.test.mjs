@@ -32,9 +32,11 @@ import {
   isModuleGateLevelOnly,
   auditGateLevelVerilog,
   formatWorkflowBanner,
+  formatWakeupBanner,
   saveLessons,
   loadLessons,
   loadGlobalLessons,
+  selectRelevantGlobalLessons,
   isNoWorkspaceCwd,
   hasPipelineStarted,
 } from '../src/core/engine.mjs';
@@ -71,7 +73,8 @@ import { apply as applyRolePreset } from '../src/host/role-preset.mjs';
 import { importDshDep, resolveDshDepPath } from '../src/host/dsh-resolve.mjs';
 import { parseYosysStatOutput, resolveEdaTool } from '../src/host/eda-runner.mjs';
 import { apply as applyRtlHost, buildStudioSnapshot, buildSubagentFastStartBrief, isProviderAllowed, readWorkspacePreviewFile } from '../src/host/index.mjs';
-import { retrieveHardwarePatterns } from '../src/rag/rag-corpus.mjs';
+import { retrieveHardwarePatterns, DEFAULT_RAG_PATTERNS } from '../src/rag/rag-corpus.mjs';
+import { verifyCaseExternalOracle } from '../scripts/run-benchmark.mjs';
 import { buildKitchenWorkflow, resolveKitchenStationId, PORT_OFFSET_Y } from '../src/core/kitchen-graph.mjs';
 import { registerRtlTools } from '../src/host/tools.mjs';
 
@@ -4288,5 +4291,419 @@ test('32. System-1 Decision Control Plane v2: compute tiering, monotonic escalat
     if (prevDm === undefined) delete process.env.SPEC2RTL_DECISION_MODEL;
     else process.env.SPEC2RTL_DECISION_MODEL = prevDm;
     try { fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+
+test('33. Harness v1.1.0: Yosys-0.9-clean RAG corpus, role-gated Auto-RAG, ACI orchestrator restriction, verifier-gated memory, wakeup delta, EDA hints/Auto-VCD & t4_axis_pkt_crc16 oracle', async () => {
+  const ws = makeTmpDir('rtl-v11-');
+  const globalDir = makeTmpDir('rtl-v11-global-');
+  const prevGlobalPath = process.env.SPEC2RTL_GLOBAL_LESSONS_PATH;
+  process.env.SPEC2RTL_GLOBAL_LESSONS_PATH = path.join(globalDir, 'global_lessons.json');
+
+  try {
+    // 33.1 Every built-in SV/Verilog RAG pattern is free of Yosys-0.9-fatal constructs
+    const fatalYosysRe = /\btypedef\s+enum\b|\blocalparam\s+int\b|\bparameter\s+int\b|\bfunction\s+automatic\s+logic\b|\bfor\s*\(\s*int\b|<=\s*'0\b/;
+    const svPatterns = DEFAULT_RAG_PATTERNS.filter((p) => p.flow === 'native_sv' || p.flow === 'quartus_cyclone2');
+    assert.ok(svPatterns.length >= 22, `Expected >=22 SV/Quartus RAG patterns, got ${svPatterns.length}`);
+    for (const p of svPatterns) {
+      assert.equal(fatalYosysRe.test(p.code), false, `RAG pattern "${p.id}" contains Yosys-0.9-fatal construct`);
+    }
+
+    // Stopword-damped retrieval ignores pure stopword queries and matches rich domain queries
+    const genericRes = await retrieveHardwarePatterns('clk rst_n data valid ready module', { cwd: ws, targetFlow: 'native_sv' });
+    assert.equal(genericRes.patterns.length, 0, 'Pure stopword query must not inject irrelevant RAG patterns');
+    const rotrRes = await retrieveHardwarePatterns('sha256 rotr rotate message schedule', { cwd: ws, targetFlow: 'native_sv' });
+    assert.equal(rotrRes.patterns[0]?.id, 'sv-crypto-word-rot-schedule');
+    const modRes = await retrieveHardwarePatterns('modular modadd ecc dsa bignum', { cwd: ws, targetFlow: 'native_sv' });
+    assert.equal(modRes.patterns[0]?.id, 'sv-modarith-add-sub-fsm');
+
+    // 33.2 Role-gated Auto-RAG skips orchestrator & python-golden-coder, enriches rtl-workhorse from info_dictionary.json, and restricts orchestrator EDA tools
+    ensureSpec2RtlDir(ws);
+    fs.writeFileSync(
+      path.join(ws, '.spec2rtl', 'info_dictionary.json'),
+      JSON.stringify({
+        subfunctions: [
+          {
+            name: 'u_blk0',
+            inputs: [{ name: 'clk', width: 1 }, { name: 'rst_n', width: 1 }, { name: 's_valid', width: 1 }],
+            outputs: [{ name: 'm_valid', width: 1 }],
+            clock_domain: 'clk',
+            reset_polarity: 'sync_active_low',
+            latency_cycles: 0,
+            handshake: 'valid_ready',
+            functionality: 'Zero-bubble skid backpressure buffer',
+            steps: ['Capture beat on stall'],
+            reference: 'AXI-Stream skid buffer',
+          },
+        ],
+      }),
+      'utf8'
+    );
+    const st = loadState(ws);
+    st.phase = PHASES.CODING;
+    st.contract_locked = true;
+    st.subfunctions = [createSubfunctionEntry('u_blk0')];
+    st.subfunctions[0].pseudocode_verified = true;
+    st.subfunctions[0].python_verified = true;
+    saveState(ws, st);
+
+    const handlers = new Map();
+    const orchDenied = [];
+    const fakeCtx = {
+      get: (n) => (n === 'workingDirectory' ? { defaultDirectory: ws, get: () => ws, ensure: async () => ws } : null),
+      inject() {},
+      on(ev, fn) {
+        if (!handlers.has(ev)) handlers.set(ev, []);
+        handlers.get(ev).push(fn);
+      },
+      logger: { info() {}, warn() {}, error() {} },
+    };
+    applyRtlHost(fakeCtx, { watchWorkspace: ws, decisionDriver: 'calibrated-local' });
+
+    const orchAgent = {
+      id: 'orch-v11',
+      session: { id: 'orch-v11', header: { cwd: ws, agentPreset: 'rtl-orchestrator' } },
+      ctx: { tools: { restrict: (r) => orchDenied.push(...(r.deny || [])) } },
+      inject() {},
+    };
+    for (const fn of handlers.get('agent/created') || []) await fn({ agent: orchAgent, source: 'startup' });
+    assert.ok(orchDenied.includes('rtl_sim') && orchDenied.includes('rtl_rag_query'), 'Orchestrator must prune unused specialist tool schemas');
+    assert.equal(orchDenied.includes('yosys_synth'), false, 'Orchestrator keeps Stage 4 signoff yosys_synth available');
+
+    const pyAgent = {
+      id: 'py-v11',
+      session: { id: 'py-v11', header: { cwd: ws, agentPreset: 'python-golden-coder', origin: 'subagent', delegationDepth: 1 } },
+      inject() {},
+    };
+    const whAgent = {
+      id: 'wh-v11',
+      session: { id: 'wh-v11', header: { cwd: ws, agentPreset: 'rtl-workhorse', origin: 'subagent', delegationDepth: 1 } },
+      inject() {},
+    };
+    const runPreStep = async (agent, text, source) => {
+      let last;
+      for (const fn of handlers.get('agent/pre-step') || []) {
+        last = await fn(
+          { agent, messages: [{ role: 'user', ...(source ? { source } : {}), content: [{ type: 'text', text }] }], modelSelection: { provider: 'deepseek-official' } },
+          async () => ({ kind: 'enter', messages: [] })
+        );
+      }
+      return (last?.messages || []).map((m) => m.content?.[0]?.text || '');
+    };
+    // Step 1 consumes SessionStart initialBannerInjected; Step 2 is the real subagent-settled wakeup
+    await runPreStep(orchAgent, 'Start design');
+    const orchMsgs = await runPreStep(orchAgent, 'Continue wave coding', { kind: 'subagent-settled' });
+    assert.equal(orchMsgs.some((t) => /<reference_hardware_pattern/.test(t)), false, 'Orchestrator must not receive Verilog Auto-RAG');
+    assert.equal(orchMsgs.some((t) => /\[Spec2RTL Studio \| Wakeup \|/.test(t)), true, 'Orchestrator wakeup must use compact 1-line wakeup delta');
+
+    const pyMsgs = await runPreStep(pyAgent, 'Implement python golden model for u_blk0');
+    assert.equal(pyMsgs.some((t) => /<reference_hardware_pattern/.test(t)), false, 'Python golden coder must not receive Verilog Auto-RAG');
+
+    const whMsgs = await runPreStep(whAgent, 'Implement u_blk0');
+    assert.ok(whMsgs.some((t) => /<reference_hardware_pattern id="sv-axis-skid-buffer"/.test(t)), 'Workhorse Auto-RAG must enrich from info_dictionary.json and retrieve sv-axis-skid-buffer');
+
+    // 33.3 ChipArc Verifier-Gated Global Memory: unverified lessons stay local until 3-Gate pass, and cross-flow lessons are filtered
+    saveLessons(ws, [
+      { category: 'unverified_guess', hint: 'Unverified hypothesis', confidence: 0.95, flow: 'native_sv', verified: false },
+      { category: 'q2_only_rule', hint: 'Quartus Cyclone II VWF only', confidence: 0.95, flow: 'quartus_cyclone2', verified: true },
+      { category: 'sv_proven_rule', hint: 'Use localparam instead of typedef enum', confidence: 0.95, flow: 'native_sv', verified: true },
+    ]);
+    const globals = loadGlobalLessons();
+    assert.equal(globals.some((l) => l.category === 'unverified_guess'), false, 'Unverified failure lesson must NOT promote to global_lessons.json');
+    assert.equal(globals.some((l) => l.category === 'sv_proven_rule'), true);
+    const selectedSv = selectRelevantGlobalLessons({ target_flow: 'native_sv', subfunctions: [] }, 4);
+    assert.equal(selectedSv.some((l) => l.category === 'q2_only_rule'), false, 'Cross-flow quartus lesson must not leak into native_sv');
+    assert.equal(selectedSv.some((l) => l.category === 'sv_proven_rule'), true);
+
+    // 33.4 Compact wakeup banner + worker compaction blocks in YAML patches
+    const wakeupLine = formatWakeupBanner(st);
+    assert.ok(wakeupLine.includes('Wakeup') && wakeupLine.split('\n').length === 1);
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    for (const ymlRel of ['config/studio.patch.yml', 'config/headless.patch.yml']) {
+      const yml = fs.readFileSync(path.join(pkgRoot, ymlRel), 'utf8');
+      const pySection = yml.split('- id: preset-python-golden-coder')[1].split('- id: preset-rtl-workhorse')[0];
+      const whSection = yml.split('- id: preset-rtl-workhorse')[1].split('- id: preset-reflection-auditor')[0];
+      assert.match(pySection, /tool-result-pruner/, `${ymlRel} python-golden-coder must mount tool-result-pruner`);
+      assert.match(whSection, /tool-result-pruner/, `${ymlRel} rtl-workhorse must mount tool-result-pruner`);
+    }
+
+    // 33.5 Live Yosys 0.9 hint + t4_axis_pkt_crc16 external oracle pass/fail
+    const [ivTool, yosysTool] = await Promise.all([resolveEdaTool('iverilog'), resolveEdaTool('yosys')]);
+    const tools = captureTools(ws);
+    if (yosysTool.found) {
+      fs.mkdirSync(path.join(ws, 'rtl'), { recursive: true });
+      fs.writeFileSync(
+        path.join(ws, 'rtl', 'bad_typedef.sv'),
+        'module bad_typedef(input wire clk, output reg y); typedef enum logic [1:0] { A=2\'d0, B=2\'d1 } s_t; always @(posedge clk) y <= 1\'b0; endmodule\n',
+        'utf8'
+      );
+      const yFail = await tools.get('yosys_synth').execute({ files: ['rtl/bad_typedef.sv'], top: 'bad_typedef' });
+      assert.equal(yFail.ok, false);
+      assert.match(yFail.summary, /\[Yosys 0\.9 Hint\].*localparam/i);
+    }
+
+    if (ivTool.found && yosysTool.found) {
+      const t4Dir = makeTmpDir('rtl-t4-oracle-');
+      try {
+        fs.mkdirSync(path.join(t4Dir, 'rtl'), { recursive: true });
+        fs.writeFileSync(
+          path.join(t4Dir, 'rtl', 'crc16_ccitt_byte.sv'),
+          `module crc16_ccitt_byte (
+  input  wire [15:0] crc_in,
+  input  wire [7:0]  data_in,
+  output reg  [15:0] crc_out
+);
+  integer i;
+  reg [15:0] c;
+  always @(*) begin
+    c = crc_in ^ {data_in, 8'h00};
+    for (i = 0; i < 8; i = i + 1) begin
+      c = c[15] ? ((c << 1) ^ 16'h1021) : (c << 1);
+    end
+    crc_out = c;
+  end
+endmodule
+`,
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(t4Dir, 'rtl', 'axis_skid_reg.sv'),
+          `module axis_skid_reg (
+  input  wire       clk,
+  input  wire       rst_n,
+  input  wire       s_valid,
+  output wire       s_ready,
+  input  wire [7:0] s_data,
+  input  wire       s_last,
+  output wire       m_valid,
+  input  wire       m_ready,
+  output wire [7:0] m_data,
+  output wire       m_last
+);
+  reg       skid_valid;
+  reg [7:0] skid_data;
+  reg       skid_last;
+  assign s_ready = !skid_valid;
+  assign m_valid = skid_valid || s_valid;
+  assign m_data  = skid_valid ? skid_data : s_data;
+  assign m_last  = skid_valid ? skid_last : s_last;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      skid_valid <= 1'b0;
+      skid_data  <= 8'h00;
+      skid_last  <= 1'b0;
+    end else if (s_valid && s_ready && !m_ready) begin
+      skid_valid <= 1'b1;
+      skid_data  <= s_data;
+      skid_last  <= s_last;
+    end else if (skid_valid && m_ready) begin
+      skid_valid <= 1'b0;
+    end
+  end
+endmodule
+`,
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(t4Dir, 'rtl', 'axis_crc16_checker.sv'),
+          `module axis_crc16_checker (
+  input  wire        clk,
+  input  wire        rst_n,
+  input  wire        s_valid,
+  output wire        s_ready,
+  input  wire [7:0]  s_data,
+  input  wire        s_last,
+  output wire        m_valid,
+  input  wire        m_ready,
+  output wire [7:0]  m_data,
+  output wire        m_last,
+  output wire [15:0] pkt_crc,
+  output reg  [7:0]  pkt_count
+);
+  reg  [15:0] crc_state;
+  wire [15:0] next_crc;
+  axis_skid_reg u_skid (
+    .clk(clk), .rst_n(rst_n),
+    .s_valid(s_valid), .s_ready(s_ready), .s_data(s_data), .s_last(s_last),
+    .m_valid(m_valid), .m_ready(m_ready), .m_data(m_data), .m_last(m_last)
+  );
+  crc16_ccitt_byte u_crc (
+    .crc_in(crc_state), .data_in(m_data), .crc_out(next_crc)
+  );
+  assign pkt_crc = next_crc;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      crc_state <= 16'hFFFF;
+      pkt_count <= 8'd0;
+    end else if (m_valid && m_ready) begin
+      if (m_last) begin
+        crc_state <= 16'hFFFF;
+        pkt_count <= pkt_count + 8'd1;
+      end else begin
+        crc_state <= next_crc;
+      end
+    end
+  end
+endmodule
+`,
+          'utf8'
+        );
+        const goodOracle = await verifyCaseExternalOracle('t4_axis_pkt_crc16', t4Dir);
+        assert.equal(goodOracle.ok, true, `Expected t4 oracle PASS, got: ${goodOracle.reason} ${goodOracle.output || ''}`);
+
+        // 33.6 Verify Mealy latency_cycles=0 Auto-TB (pre-posedge sampling) passes textbook combinational-bypass axis_skid_reg!
+        ensureSpec2RtlDir(t4Dir);
+        fs.writeFileSync(
+          path.join(t4Dir, '.spec2rtl', 'info_dictionary.json'),
+          JSON.stringify({
+            subfunctions: [
+              {
+                name: 'axis_skid_reg',
+                inputs: [
+                  { name: 'clk', width: 1 }, { name: 'rst_n', width: 1 },
+                  { name: 's_valid', width: 1 }, { name: 's_data', width: 8 },
+                  { name: 's_last', width: 1 }, { name: 'm_ready', width: 1 },
+                ],
+                outputs: [
+                  { name: 's_ready', width: 1 }, { name: 'm_valid', width: 1 },
+                  { name: 'm_data', width: 8 }, { name: 'm_last', width: 1 },
+                ],
+                clock_domain: 'clk',
+                reset_polarity: 'sync_active_low',
+                latency_cycles: 0,
+                handshake: 'valid_ready',
+                functionality: 'Zero-bubble skid buffer',
+                steps: ['Bypass when empty, hold when stalled'],
+                reference: 'AXI-Stream skid',
+              },
+            ],
+          }),
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(t4Dir, '.spec2rtl', 'golden', 'axis_skid_reg_vectors.json'),
+          JSON.stringify([
+            { inputs: { rst_n: 0, s_valid: 0, s_data: 0, s_last: 0, m_ready: 1 }, outputs: { s_ready: 1, m_valid: 0, m_data: 0, m_last: 0 } },
+            { inputs: { rst_n: 1, s_valid: 1, s_data: 0xab, s_last: 0, m_ready: 0 }, outputs: { s_ready: 1, m_valid: 1, m_data: 0xab, m_last: 0 } },
+            { inputs: { rst_n: 1, s_valid: 1, s_data: 0xcd, s_last: 1, m_ready: 0 }, outputs: { s_ready: 0, m_valid: 1, m_data: 0xab, m_last: 0 } },
+            { inputs: { rst_n: 1, s_valid: 1, s_data: 0xcd, s_last: 1, m_ready: 1 }, outputs: { s_ready: 0, m_valid: 1, m_data: 0xab, m_last: 0 } },
+            { inputs: { rst_n: 1, s_valid: 1, s_data: 0xcd, s_last: 1, m_ready: 0 }, outputs: { s_ready: 1, m_valid: 1, m_data: 0xcd, m_last: 1 } },
+            // Mid-run synchronous reset (ci > 0) while skid_valid=1: pre-posedge outputs STILL show buffered beat (s_ready=0, m_data=0xcd),
+            // then posedge clk clears skid_valid so next cycle sees s_ready=1, m_valid=0!
+            { inputs: { rst_n: 0, s_valid: 0, s_data: 0, s_last: 0, m_ready: 1 }, outputs: { s_ready: 0, m_valid: 1, m_data: 0xcd, m_last: 1 } },
+            { inputs: { rst_n: 1, s_valid: 0, s_data: 0, s_last: 0, m_ready: 1 }, outputs: { s_ready: 1, m_valid: 0, m_data: 0, m_last: 0 } },
+          ]),
+          'utf8'
+        );
+        const t4Tools = captureTools(t4Dir);
+        const mealySim = await t4Tools.get('rtl_sim').execute({ files: ['rtl/axis_skid_reg.sv'], top: 'axis_skid_reg' });
+        assert.equal(mealySim.ok, true, `Expected Mealy latency_cycles=0 Auto-TB (with mid-run sync reset) PASS on axis_skid_reg, got: ${mealySim.summary}`);
+
+        // 33.8 Stage 2.2 python_golden_test failures must NOT invoke RTL D2/D3 or trigger Hard Abstention (awaiting_human)
+        const pyIsolateWs = fs.mkdtempSync(path.join(os.tmpdir(), 'spec2rtl-py-isolate-'));
+        try {
+          ensureSpec2RtlDir(pyIsolateWs);
+          const pySt = loadState(pyIsolateWs);
+          pySt.phase = PHASES.CODING;
+          pySt.subfunctions = [{ name: 'axis_crc16_checker', calls: ['axis_skid_reg'], wave: 1, python_verified: false, local_retries: 0 }];
+          saveState(pyIsolateWs, pySt);
+          let routerDiagnosticCalls = 0;
+          const countingRouter = {
+            isEnabled: () => true,
+            driver: 'mock',
+            decideDiagnosticBundle: async () => { routerDiagnosticCalls += 1; return { d2: { driver: 'mock', choice: 'handshake_bug' }, d3: { driver: 'mock', choice: 'choice_4_human', rawTopChoice: 'choice_4_human', abstained: true } }; },
+            decideFailureCategory: async () => { routerDiagnosticCalls += 1; return { driver: 'mock', choice: 'logic_mismatch' }; },
+            decideReflectionRoute: async () => { routerDiagnosticCalls += 1; return { driver: 'mock', choice: 'choice_4_human', rawTopChoice: 'choice_4_human', abstained: true }; },
+          };
+          for (let attempt = 0; attempt < 5; attempt++) {
+            await handleHookEvent(
+              'PostToolUse',
+              {
+                tool_name: 'python_golden_test',
+                tool_input: { test_path: 'tests/test_axis_crc16_checker.py', subfunction_name: 'axis_crc16_checker' },
+                tool_response: { ok: false, summary: 'FAILED tests/test_axis_crc16_checker.py::test_checker - assert (1 == 0)' },
+                is_error: true,
+              },
+              pyIsolateWs,
+              { decisionRouter: countingRouter }
+            );
+          }
+          const stAfterPyFails = loadState(pyIsolateWs);
+          assert.equal(routerDiagnosticCalls, 0, 'python_golden_test failures must NOT invoke RTL D2/D3 router');
+          assert.equal(stAfterPyFails.reflection.consecutive_failures, 0, 'python_golden_test failures must NOT increment RTL consecutive_failures');
+          assert.equal(stAfterPyFails.reflection.awaiting_human, false, 'python_golden_test failures must NOT trigger Hard Abstention awaiting_human');
+          assert.equal(stAfterPyFails.phase, PHASES.CODING, 'python_golden_test failures must keep phase in coding');
+          assert.equal(stAfterPyFails.subfunctions[0].python_retries, 5, 'python_retries should track Stage 2.2 retries separately');
+          assert.equal(stAfterPyFails.subfunctions[0].local_retries, 0, 'RTL local_retries must remain 0');
+
+          // 33.9 Stage 2.2 generic Python filenames must resolve to lowest unverified Wave-0 module (never deadlock on Wave-1 active_subfunction)
+          const dagState = loadState(pyIsolateWs);
+          dagState.phase = PHASES.CODING;
+          dagState.artifacts = {
+            ingested_ready: true,
+            summaries_ready: true,
+            plan_ready: true,
+            dictionary_ready: true,
+            dictionary_verified: true,
+          };
+          dagState.subfunctions = [
+            { name: 'crc16_ccitt_byte', calls: [], wave: 0, pseudocode_drafted: true, pseudocode_verified: true, python_verified: false },
+            { name: 'axis_skid_reg', calls: [], wave: 0, pseudocode_drafted: true, pseudocode_verified: true, python_verified: false },
+            { name: 'axis_crc16_checker', calls: ['axis_skid_reg', 'crc16_ccitt_byte'], wave: 1, pseudocode_drafted: true, pseudocode_verified: true, python_verified: false },
+          ];
+          dagState.active_subfunction = 'axis_crc16_checker';
+          saveState(pyIsolateWs, dagState);
+
+          const genericPy1 = await handleHookEvent(
+            'PreToolUse',
+            { tool_name: 'write', tool_input: { path: 'golden_model.py', content: '# wave 0 helpers\n' }, agent_role: 'python-golden-coder' },
+            pyIsolateWs
+          );
+          assert.equal(genericPy1.decision, 'allow', `Generic Wave-0 Python helper must not deadlock on Wave-1 active_subfunction: ${genericPy1.reason}`);
+          const genericPy2 = await handleHookEvent(
+            'PreToolUse',
+            { tool_name: 'write', tool_input: { path: 'crc16_golden.py', content: '# crc16 helper\n' }, agent_role: 'python-golden-coder' },
+            pyIsolateWs
+          );
+          assert.equal(genericPy2.decision, 'allow', `crc16_golden.py must resolve to Wave 0 without deadlock: ${genericPy2.reason}`);
+          const explicitWave1Py = await handleHookEvent(
+            'PreToolUse',
+            { tool_name: 'write', tool_input: { path: 'golden/axis_crc16_checker.py', content: '# wave 1\n' }, agent_role: 'python-golden-coder' },
+            pyIsolateWs
+          );
+          assert.equal(explicitWave1Py.decision, 'deny', 'Explicit Wave-1 golden/axis_crc16_checker.py must STILL be blocked by Wave DAG Gate');
+          assert.match(String(explicitWave1Py.reason || ''), /Blocked by Wave DAG Gate/i);
+        } finally {
+          try { fs.rmSync(pyIsolateWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+        }
+
+        // Handshake/Mealy golden coder gets workhorse_high (economy pool) on try 1
+        const hsGoldenAlloc = decideComputeAllocation({
+          role: 'python-golden-coder',
+          state: { phase: PHASES.CODING, subfunctions: [{ name: 'axis_skid_reg' }] },
+          dictionaryEntries: [{ name: 'axis_skid_reg', clock_domain: 'clk', latency_cycles: 0, handshake: 'valid_ready' }],
+        });
+        assert.equal(hsGoldenAlloc.tier, COMPUTE_TIERS.workhorse_high.id);
+        assert.equal(hsGoldenAlloc.pool, 'economy');
+
+        // Inject bug: forget m_ready guard on crc_state update -> oracle MUST catch stall corruption!
+        const buggyTop = fs.readFileSync(path.join(t4Dir, 'rtl', 'axis_crc16_checker.sv'), 'utf8').replace('m_valid && m_ready', 'm_valid');
+        fs.writeFileSync(path.join(t4Dir, 'rtl', 'axis_crc16_checker.sv'), buggyTop, 'utf8');
+        const badOracle = await verifyCaseExternalOracle('t4_axis_pkt_crc16', t4Dir);
+        assert.equal(badOracle.ok, false, 'Buggy stall-unaware axis_crc16_checker must FAIL external oracle');
+      } finally {
+        try { fs.rmSync(t4Dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+      }
+    }
+
+    const listOut = execFileSync(process.execPath, ['scripts/run-benchmark.mjs', '--list'], { cwd: pkgRoot, encoding: 'utf8' });
+    assert.match(listOut, /t4_axis_pkt_crc16/);
+  } finally {
+    if (prevGlobalPath === undefined) delete process.env.SPEC2RTL_GLOBAL_LESSONS_PATH;
+    else process.env.SPEC2RTL_GLOBAL_LESSONS_PATH = prevGlobalPath;
+    for (const d of [ws, globalDir]) {
+      try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
   }
 });
