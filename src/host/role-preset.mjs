@@ -1,0 +1,69 @@
+/**
+ * Lightweight preset-scoped system-prompt role contributor for @deepseek-ai/dsh-agent-preset.
+ * Consumes `ctx.systemPrompt.section` without publishing any root Service, keeping PresetTree clean.
+ * When DSH Code Mode (`run_code` via @deepseek-ai/dsh-tool-registry-ptc) is active on the step,
+ * dynamically appends concise role-tailored TypeScript PTC Dev-Loop patterns with zero bloat in Native mode.
+ */
+
+import { resolveDshDep } from './dsh-resolve.mjs';
+
+const schemasteryMod = resolveDshDep('@deepseek-ai/schemastery');
+const z = schemasteryMod.default ?? schemasteryMod;
+
+export const name = 'rtl-studio-role-preset';
+export const inject = ['systemPrompt'];
+
+export const Config = z.object({
+  role: z.string().required(),
+  instructions: z.string().required(),
+  order: z.number().default(120),
+});
+
+const CODE_MODE_SHARED =
+  '\n\nCODE MODE (`run_code` PTC) ACTIVE — HIGH-EFFICIENCY DEV LOOP:\n' +
+  '- Call tools ONLY via `await tools.<name>(args)` inside `run_code({ code, description, timeoutMs? })`.\n' +
+  '- Batch all sequential steps of your role into ONE `run_code` program so intermediate outputs stay OUT of context. `inspect()` ONLY compact pass/fail summaries.\n' +
+  '- NEVER call `glob`, `rtl_status`, `todo_write`, `create_goal`, or `send_message` (returning your final 1-sentence text reply automatically notifies the orchestrator).\n' +
+  '- Pass `timeoutMs: 240000` whenever calling `rtl_verify_all` or `quartus_compile`.';
+
+const CODE_MODE_BY_ROLE = {
+  'rtl-orchestrator':
+    '\n- ORCHESTRATOR ONE-SHOT DISPATCH: In Stage 0-1, run `await tools.spec_ingest({ spec_path, spec_text }); const c = await tools.subagent({ agent_preset: "spec-architect", prompt: "...", label: "spec-architect" }); inspect(c);` in ONE `run_code` call, then reply in <= 8 words (e.g. "Delegated spec-architect.") so DSH wakes you on completion. Same pattern for `python-golden-coder` and `rtl-workhorse`.',
+  'spec-architect':
+    '\n- ARCHITECT ONE-SHOT LOOP (1 `run_code` call, exact schemas):\n' +
+    '  1) `plan.json` MUST be: `{"top_module":"<top>","target_flow":"native_sv"|"quartus_cyclone2","subfunctions":[{"name":"<mod>","calls":[],"complexity":"simple"}]}`.\n' +
+    '  2) `info_dictionary.json` MUST be: `{"subfunctions":[{"name":"<mod>","inputs":[{"name":"clk","width":1},...],"outputs":[{"name":"...","width":1},...],"clock_domain":"clk"|"combinational","reset_polarity":"sync_active_low"|"async_active_low"|"sync_active_high"|"async_active_high"|"none","latency_cycles":1,"handshake":"none"|"valid_ready"|"req_ack"|"enable","functionality":"...","steps":["..."],"reference":"..."}]}`.\n' +
+    '  3) In ONE `run_code` call: write `.spec2rtl/summaries.md`, `.spec2rtl/plan.json`, and `.spec2rtl/info_dictionary.json` via `Promise.all`, then `const v = await tools.spec_verify({ target: "contract" }); inspect(v.summary ?? v);`, then reply in 1 sentence (NO `send_message`).',
+  'python-golden-coder':
+    '\n- PYTHON GOLDEN ONE-SHOT WAVE LOOP (1 `run_code` call):\n' +
+    '  In ONE `run_code` call: (1) write concise `.spec2rtl/pseudocode/<fn>.md` naming EVERY port from `<spec2rtl_pinned_contract>` (including `clk`/reset!), (2) `await tools.spec_verify({ target: "pseudocode", subfunction_name: "all" })`, (3) STRICT WAVE ORDER: write Wave-0 leaf `golden/<w0>.py` + `tests/test_w0.py` (NEVER hand-write huge vector literals — generate `.spec2rtl/golden/<fn>_vectors.json` programmatically with 16-32 vectors, using `"0x..."` hex strings for >=32-bit values) and run `await tools.python_golden_test({ test_path: "tests/test_w0.py", subfunction_names: [<W0 names>] })` FIRST; ONLY AFTER Wave-0 passes, write Wave-1 `golden/<top>.py` + `tests/test_<top>.py` and run `await tools.python_golden_test({ test_path: "tests/test_<top>.py", subfunction_name: "<top>" })` (for single-wave designs, run 1 test with `subfunction_name: "all"`). `inspect()` only compact pass/fail summaries and reply in 1 sentence (NO `send_message`, NO `glob`).',
+  'rtl-workhorse':
+    '\n- RTL WORKHORSE ONE-SHOT WAVE LOOP (1 `run_code` call per wave or all waves for <=3 modules):\n' +
+    '  NEVER waste Step 1 reading golden vectors or pseudocode (already preloaded). Write Yosys-0.9-clean Verilog (`parameter WIDTH = 8`, `input wire`/`output reg`, `always @(posedge clk)`, explicit sized localparams — avoid `parameter int`, `always_ff`, `typedef enum` which fail Yosys 0.9) into `rtl/<leaf>.sv` (or `.v` for `quartus_cyclone2`), OMIT `tb/tb_*.sv` (auto-generated from golden vectors), run `const r = await tools.rtl_verify_all({ top: "<leaf>", files: [...] });` (`timeoutMs: 240000`), and ONLY AFTER `r.ok` is true write Wave-1 `rtl/<top>` and run `rtl_verify_all` (+ `quartus_compile({ top, files, regenerate_vwf: true })` for `quartus_cyclone2`). Call `vcd_inspect` ONLY when `sim=false`; never re-read a file you just wrote — rewrite and re-verify in ONE `run_code` call. Reply in 1 sentence (NO `send_message`).',
+  'reflection-auditor':
+    '\n- AUDITOR ONE-SHOT LOOP: Run `const [vcd, cmp] = await Promise.all([tools.vcd_inspect(...), tools.rtl_compare_cycles(...)]); inspect({ vcd: vcd.summary, cmp: cmp.summary });` in ONE `run_code` call and reply concisely.',
+  'spec-verifier':
+    '\n- VERIFIER ONE-SHOT LOOP: Read `.spec2rtl/plan.json` + `.spec2rtl/info_dictionary.json` in `Promise.all`, run `await tools.spec_verify(...)`, and `inspect()` only the verdict.',
+  'pseudo-coder':
+    '\n- PSEUDO ONE-SHOT LOOP: Write `.spec2rtl/pseudocode/<fn>.md` (listing every port including `clk`) and immediately run `await tools.spec_verify({ target: "pseudocode", subfunction_name: "<fn>" })` in ONE `run_code` call.',
+};
+
+function isRunCodeActive(toolStep) {
+  if (!toolStep || !Array.isArray(toolStep.declarations)) return false;
+  return toolStep.declarations.some((d) => d && d.name === 'run_code');
+}
+
+export function apply(ctx, config) {
+  const roleExtra = CODE_MODE_BY_ROLE[config.role] || '';
+  ctx.systemPrompt.section({
+    name: `rtl-studio:role:${config.role}`,
+    order: config.order ?? 120,
+    interpolate: false,
+    text: (assembleCtx) => {
+      if (isRunCodeActive(assembleCtx?.toolStep)) {
+        return `${config.instructions}${CODE_MODE_SHARED}${roleExtra}`;
+      }
+      return config.instructions;
+    },
+  });
+}

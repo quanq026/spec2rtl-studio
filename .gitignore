@@ -1,0 +1,34 @@
+# Runtime checkout & dependencies
+.runtime/
+node_modules/
+
+# Workspace artifacts & EDA scratch
+.spec2rtl/
+.ext_oracle/
+*.vcd
+*.vvp
+*.fst
+*.log
+*.tmp
+*.bak
+
+# Environment & credentials
+.env
+.env.*
+*.key
+*.pem
+.credentials.yaml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python bytecode & test caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Internal presentation drafts
+*.pptx

@@ -1,0 +1,993 @@
+/**
+ * Pure Altera / Intel Quartus II 13.0sp1 (Cyclone II Web Edition) Project,
+ * Vector Waveform (.vwf), and Report Parser (`spec2rtl-studio`).
+ *
+ * Pure workspace logic (zero imports from Cordis or DSH runtime packages).
+ * Supports Cyclone II (default DE2 part EP2C35F672C6) .qpf / .qsf / .vwf / .bsf / .bdf flows
+ * alongside existing SystemVerilog and C++ HLS pipelines.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseGoldenVectorBits } from './vcd-and-cycles.mjs';
+
+export const QUARTUS_DEFAULTS = Object.freeze({
+  family: 'Cyclone II',
+  device: 'EP2C35F672C6',
+  quartusVersion: '13.0',
+  clockPeriodNs: 20,
+});
+
+/**
+ * Canonical Cyclone II Altera DE2 (EP2C35F672C6) board physical pin locations.
+ */
+export const ALTERA_DE2_PIN_MAP = Object.freeze({
+  CLOCK_50: 'PIN_N2',
+  CLOCK_27: 'PIN_D13',
+  KEY: ['PIN_G26', 'PIN_N23', 'PIN_P23', 'PIN_W26'],
+  SW: [
+    'PIN_N25', 'PIN_N26', 'PIN_P25', 'PIN_AE14', 'PIN_AF14', 'PIN_AD13',
+    'PIN_AC13', 'PIN_C13', 'PIN_B13', 'PIN_A13', 'PIN_N1', 'PIN_P1',
+    'PIN_P2', 'PIN_T7', 'PIN_U3', 'PIN_U4', 'PIN_V1', 'PIN_V2',
+  ],
+  LEDR: [
+    'PIN_AE23', 'PIN_AF23', 'PIN_AB21', 'PIN_AC22', 'PIN_AD22', 'PIN_AD23',
+    'PIN_AD21', 'PIN_AC21', 'PIN_AA14', 'PIN_Y13', 'PIN_AA13', 'PIN_AC14',
+    'PIN_AD15', 'PIN_AE15', 'PIN_AF13', 'PIN_AE13', 'PIN_AE12', 'PIN_AD12',
+  ],
+  LEDG: ['PIN_AE22', 'PIN_AF22', 'PIN_W19', 'PIN_V18', 'PIN_U18', 'PIN_U17', 'PIN_AA20', 'PIN_Y18', 'PIN_Y12'],
+  HEX0: ['PIN_AF10', 'PIN_AB12', 'PIN_AC12', 'PIN_AD11', 'PIN_AE11', 'PIN_V14', 'PIN_V13'],
+  HEX1: ['PIN_V20', 'PIN_V21', 'PIN_W21', 'PIN_Y22', 'PIN_AA24', 'PIN_AA23', 'PIN_AB24'],
+  HEX2: ['PIN_AB23', 'PIN_V22', 'PIN_AC25', 'PIN_AC26', 'PIN_AB26', 'PIN_AB25', 'PIN_Y24'],
+  HEX3: ['PIN_Y23', 'PIN_AA25', 'PIN_AA26', 'PIN_Y26', 'PIN_Y25', 'PIN_U22', 'PIN_W24'],
+  UART_TXD: 'PIN_B25',
+  UART_RXD: 'PIN_C25',
+});
+
+/**
+ * Emit additive Altera DE2 Cyclone II location assignments for matching standard board ports,
+ * skipping any port already constrained in `existingLines`.
+ */
+export function resolveDe2PinAssignments(ports = [], existingLines = []) {
+  const assignedTargets = new Set();
+  for (const line of existingLines) {
+    const m = String(line || '').match(/set_location_assignment\s+\S+\s+-to\s+(?:"([^"]+)"|([^\s#]+))/i);
+    if (m) assignedTargets.add((m[1] || m[2]).trim());
+  }
+  const out = [];
+  for (const port of Array.isArray(ports) ? ports : []) {
+    const name = String(port?.name || '').trim();
+    if (!name || !(name in ALTERA_DE2_PIN_MAP)) continue;
+    const mapping = ALTERA_DE2_PIN_MAP[name];
+    const width = Math.max(1, Number(port?.width || 1));
+    if (typeof mapping === 'string') {
+      if (!assignedTargets.has(name)) {
+        out.push(`set_location_assignment ${mapping} -to ${name}`);
+        assignedTargets.add(name);
+      }
+    } else if (Array.isArray(mapping)) {
+      const limit = Math.min(width, mapping.length);
+      for (let i = 0; i < limit; i++) {
+        const target = width === 1 ? name : `${name}[${i}]`;
+        if (!assignedTargets.has(target) && !assignedTargets.has(name)) {
+          out.push(`set_location_assignment ${mapping[i]} -to "${target}"`);
+          assignedTargets.add(target);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+const TESTBENCH_RE = /(?:^|\/)(?:tb_[^/]+|[^/]+_tb)\.(?:sv|v|vhd|vhdl)$/i;
+
+function normPosix(relPath) {
+  return String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function sourceAssignmentType(relPath) {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith('.bdf')) return 'BDF_FILE';
+  if (lower.endsWith('.sv')) return 'SYSTEMVERILOG_FILE';
+  if (lower.endsWith('.vhd') || lower.endsWith('.vhdl')) return 'VHDL_FILE';
+  return 'VERILOG_FILE';
+}
+
+/**
+ * Generate or additively update `<top>.qpf` and `<top>.qsf` for Quartus II 13.0sp1 Cyclone II.
+ * Preserves existing manual `.qsf` constraints (pin locations, IO standards, clocks) when present.
+ */
+export function generateQuartusProjectFiles(cwd, options = {}) {
+  const top = String(options.top || '').trim();
+  if (!top || !/^[A-Za-z_]\w*$/.test(top)) {
+    throw new Error(`Invalid Quartus top-level entity name "${options.top}".`);
+  }
+
+  const family = String(options.family || QUARTUS_DEFAULTS.family).trim();
+  const device = String(options.device || QUARTUS_DEFAULTS.device).trim();
+  const qpfPath = path.join(cwd, `${top}.qpf`);
+  const qsfPath = path.join(cwd, `${top}.qsf`);
+
+  const rawFiles = Array.isArray(options.files) ? options.files : [];
+  const designFiles = rawFiles
+    .map((f) => {
+      const abs = path.isAbsolute(f) ? path.resolve(f) : path.resolve(cwd, f);
+      const rel = path.relative(path.resolve(cwd), abs);
+      return normPosix(rel);
+    })
+    .filter((f) => f && !TESTBENCH_RE.test(f));
+
+  const vwfFile = options.vwfFile ? normPosix(options.vwfFile) : null;
+
+  if (!fs.existsSync(qpfPath) || options.overwriteSettings) {
+    const qpfBody = [
+      '# Auto-generated by Spec2RTL Studio for Quartus II 13.0sp1 Web Edition',
+      `QUARTUS_VERSION = "${QUARTUS_DEFAULTS.quartusVersion}"`,
+      `DATE = "${new Date().toISOString()}"`,
+      '',
+      `PROJECT_REVISION = "${top}"`,
+      '',
+    ].join('\n');
+    fs.writeFileSync(qpfPath, qpfBody, 'utf8');
+  }
+
+  // Filter out existing auto-managed source/device headers if updating an existing QSF cleanly
+  let preservedLines = [];
+  if (fs.existsSync(qsfPath) && !options.overwriteSettings) {
+    const existing = fs.readFileSync(qsfPath, 'utf8').split(/\r?\n/);
+    preservedLines = existing.filter((line) => {
+      const t = line.trim();
+      if (!t || t.startsWith('#')) return false;
+      if (/^set_global_assignment\s+-name\s+(?:FAMILY|DEVICE|TOP_LEVEL_ENTITY|ORIGINAL_QUARTUS_VERSION|LAST_QUARTUS_VERSION|VERILOG_INPUT_VERSION|SIMULATION_MODE|EDA_SIMULATION_TOOL|EDA_TIME_SCALE|EDA_OUTPUT_DATA_FORMAT|EDA_GENERATE_FUNCTIONAL_NETLIST|VECTOR_WAVEFORM_FILE|VECTOR_INPUT_SOURCE|INCREMENTAL_VECTOR_INPUT_SOURCE|SDC_FILE|BDF_FILE|VERILOG_FILE|SYSTEMVERILOG_FILE|VHDL_FILE)\b/i.test(t)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  const lines = [
+    '# Quartus II 13.0sp1 Settings (Cyclone II)',
+    `set_global_assignment -name FAMILY "${family}"`,
+    `set_global_assignment -name DEVICE ${device}`,
+    `set_global_assignment -name TOP_LEVEL_ENTITY ${top}`,
+    `set_global_assignment -name ORIGINAL_QUARTUS_VERSION "13.0 SP1"`,
+    `set_global_assignment -name LAST_QUARTUS_VERSION "13.0 SP1"`,
+    `set_global_assignment -name VERILOG_INPUT_VERSION SYSTEMVERILOG_2005`,
+    `set_global_assignment -name SIMULATION_MODE FUNCTIONAL`,
+    `set_global_assignment -name EDA_SIMULATION_TOOL "ModelSim-Altera (Verilog)"`,
+    `set_global_assignment -name EDA_TIME_SCALE "1 ps" -section_id eda_simulation`,
+    `set_global_assignment -name EDA_OUTPUT_DATA_FORMAT "VERILOG HDL" -section_id eda_simulation`,
+    `set_global_assignment -name EDA_GENERATE_FUNCTIONAL_NETLIST ON -section_id eda_simulation`,
+  ];
+
+  const seenFiles = new Set();
+  for (const rel of designFiles) {
+    if (seenFiles.has(rel)) continue;
+    seenFiles.add(rel);
+    lines.push(`set_global_assignment -name ${sourceAssignmentType(rel)} "${rel}"`);
+  }
+
+  let sdcRel = null;
+  const clkNorm = normalizeClockDomain(
+    options.clockDomain,
+    (Array.isArray(options.ports) ? options.ports : []).filter((p) => String(p?.dir || 'INPUT').toUpperCase() !== 'OUTPUT')
+  );
+  if (clkNorm && clkNorm !== 'combinational' && clkNorm !== 'none' && /^[A-Za-z_]\w*$/.test(clkNorm)) {
+    const sdcPath = path.join(cwd, `${top}.sdc`);
+    const periodNs = Math.max(2, Number(options.clockPeriodNs || QUARTUS_DEFAULTS.clockPeriodNs));
+    if (!fs.existsSync(sdcPath)) {
+      fs.writeFileSync(
+        sdcPath,
+        [
+          `# Auto-generated Synopsys Design Constraints for ${top} (${family} ${device})`,
+          `create_clock -name ${clkNorm} -period ${periodNs.toFixed(3)} [get_ports {${clkNorm}}]`,
+          'derive_clock_uncertainty',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+    }
+    sdcRel = `${top}.sdc`;
+    lines.push(`set_global_assignment -name SDC_FILE "${sdcRel}"`);
+  }
+
+  if (vwfFile) {
+    lines.push(`set_global_assignment -name VECTOR_WAVEFORM_FILE "${vwfFile}"`);
+    lines.push(`set_global_assignment -name VECTOR_INPUT_SOURCE "${vwfFile}"`);
+    lines.push(`set_global_assignment -name INCREMENTAL_VECTOR_INPUT_SOURCE "${vwfFile}"`);
+  }
+
+  const de2Pins = resolveDe2PinAssignments(options.ports || [], preservedLines);
+  if (de2Pins.length > 0) {
+    lines.push('', '# Auto-mapped Altera DE2 Cyclone II board pin assignments', ...de2Pins);
+  }
+
+  if (preservedLines.length > 0) {
+    lines.push('', '# Preserved custom assignments & pin constraints', ...preservedLines);
+  }
+  lines.push('');
+
+  fs.writeFileSync(qsfPath, lines.join('\n'), 'utf8');
+
+  return {
+    qpfRel: `${top}.qpf`,
+    qsfRel: `${top}.qsf`,
+    qpfPath,
+    qsfPath,
+    family,
+    device,
+    top,
+    designFiles,
+    vwfFile,
+    sdcRel,
+  };
+}
+
+function formatRleSegments(channelName, segs) {
+  const lines = [
+    `TRANSITION_LIST("${channelName}")`,
+    '{',
+    '\tNODE',
+    '\t{',
+    '\t\tREPEAT = 1;',
+  ];
+  if (!Array.isArray(segs) || segs.length === 0) {
+    lines.push('\t\tLEVEL 0 FOR 20.0;');
+  } else {
+    let curVal = String(segs[0].val).toUpperCase();
+    let curDur = Number(segs[0].dur);
+    for (let i = 1; i < segs.length; i++) {
+      const nextVal = String(segs[i].val).toUpperCase();
+      const nextDur = Number(segs[i].dur);
+      if (nextVal === curVal) {
+        curDur += nextDur;
+      } else {
+        lines.push(`\t\tLEVEL ${curVal} FOR ${curDur.toFixed(1)};`);
+        curVal = nextVal;
+        curDur = nextDur;
+      }
+    }
+    lines.push(`\t\tLEVEL ${curVal} FOR ${curDur.toFixed(1)};`);
+  }
+  lines.push('\t}', '}');
+  return lines.join('\n');
+}
+
+function buildClockedInputTransitionList(channelName, levels, stepNs, firstDurNs, lastDurNs, hasClock) {
+  if (!Array.isArray(levels) || levels.length === 0) {
+    return formatRleSegments(channelName, [{ val: '0', dur: stepNs }]);
+  }
+  const segs = levels.map((lvl, idx) => ({
+    val: String(lvl).toUpperCase(),
+    dur: levels.length === 1 ? stepNs : idx === 0 ? firstDurNs : idx === levels.length - 1 ? lastDurNs : stepNs,
+  }));
+
+  if (hasClock && firstDurNs >= 6 && lastDurNs >= 6 && levels.includes('0') && levels.includes('1')) {
+    const hasRise = levels.some((v, i) => i > 0 && levels[i - 1] === '0' && v === '1');
+    const hasFall = levels.some((v, i) => i > 0 && levels[i - 1] === '1' && v === '0');
+    if (!hasRise && levels[0] === '1') {
+      segs[0] = { val: '0', dur: 2.0 };
+      segs.splice(1, 0, { val: '1', dur: firstDurNs - 2.0 });
+    }
+    if (!hasFall && levels[levels.length - 1] === '1') {
+      const tailIdx = segs.length - 1;
+      const origDur = segs[tailIdx].dur;
+      segs[tailIdx] = { val: '1', dur: origDur - 2.0 };
+      segs.push({ val: '0', dur: 2.0 });
+    }
+  }
+  return formatRleSegments(channelName, segs);
+}
+
+function buildRleTransitionList(channelName, levels, stepNs, firstDurNs = stepNs, lastDurNs = stepNs) {
+  if (!Array.isArray(levels) || levels.length === 0) {
+    return formatRleSegments(channelName, [{ val: '0', dur: stepNs }]);
+  }
+  const segs = levels.map((lvl, idx) => {
+    const val = String(lvl).toUpperCase();
+    const dur = levels.length === 1
+      ? stepNs
+      : idx === 0
+        ? firstDurNs
+        : idx === levels.length - 1
+          ? lastDurNs
+          : stepNs;
+    return { val, dur };
+  });
+  return formatRleSegments(channelName, segs);
+}
+
+/**
+ * Normalize descriptive clock_domain prose (e.g. "clk, active rising edge") into the exact clock input identifier.
+ */
+export function normalizeClockDomain(rawClockDomain, inputs = []) {
+  if (rawClockDomain === undefined || rawClockDomain === null) return null;
+  const trimmed = String(rawClockDomain).trim();
+  if (!trimmed) return null;
+  if (/^(?:combinational|comb|async)$/i.test(trimmed)) return 'combinational';
+  if (/^none$/i.test(trimmed)) return 'none';
+  const inputNames = (Array.isArray(inputs) ? inputs : [])
+    .map((p) => (typeof p === 'string' ? p.split(/[:\s]/)[0].trim() : String(p?.name || '').trim()))
+    .filter(Boolean);
+  if (/^[A-Za-z_]\w*$/.test(trimmed) && (inputNames.length === 0 || inputNames.includes(trimmed))) {
+    return trimmed;
+  }
+  const tokens = trimmed.match(/[A-Za-z_]\w*/g) || [];
+  for (const tok of tokens) {
+    if (inputNames.includes(tok)) return tok;
+  }
+  for (const tok of tokens) {
+    const ci = inputNames.find((n) => n.toLowerCase() === tok.toLowerCase());
+    if (ci) return ci;
+  }
+  for (const tok of tokens) {
+    if (/^(?:clk\w*|clock\w*|i_clk\w*|aclk|pclk|sclk)$/i.test(tok)) return tok;
+  }
+  const nonKeyword = tokens.find((t) => !/^(?:posedge|negedge|rising|falling|active|edge|high|low|domain)$/i.test(t));
+  return nonKeyword || trimmed;
+}
+
+/**
+ * Generate a native Quartus II 13.0sp1 `VERSION = 1` `.vwf` Vector Waveform File from
+ * module ports and Python golden vectors.
+ * Includes `DATA_DURATION` (required by Quartus II 13 GUI Simulation Waveform Editor) and
+ * staggers synchronous inputs away from clock edges to prevent delta races.
+ */
+export function generateQuartusVwf(cwd, options = {}) {
+  const top = String(options.top || 'top').trim();
+  const outRel = normPosix(options.outPath || `${top}.vwf`);
+  const outAbs = path.isAbsolute(outRel) ? outRel : path.join(cwd, outRel);
+  const periodNs = Math.max(2, Number(options.clockPeriodNs || QUARTUS_DEFAULTS.clockPeriodNs));
+  const halfNs = periodNs / 2;
+  const quarterNs = periodNs / 4;
+  const vectors = Array.isArray(options.vectors) ? options.vectors : [];
+  const totalCycles = Math.max(4, vectors.length || 8);
+  const simTimeNs = totalCycles * periodNs;
+
+  const ports = Array.isArray(options.ports) ? options.ports : [];
+  const normClk = normalizeClockDomain(
+    options.clockDomain,
+    ports.filter((p) => String(p?.dir || p?.direction || 'INPUT').toUpperCase() !== 'OUTPUT')
+  );
+  const clockName = normClk && normClk !== 'combinational' && normClk !== 'none' ? normClk : null;
+  const explicitClockLevels = Boolean(clockName && vectors.length >= 2) && (() => {
+    let has0 = false;
+    let has1 = false;
+    for (const v of vectors) {
+      const raw = v?.[clockName] ?? v?.inputs?.[clockName] ?? v?.in?.[clockName];
+      if (raw === undefined || raw === null) return false;
+      const b = parseGoldenVectorBits(raw, 1);
+      if (b === '0') has0 = true;
+      if (b === '1') has1 = true;
+    }
+    return has0 && has1;
+  })();
+  const inputFirstNs = clockName ? (explicitClockLevels ? periodNs - quarterNs : halfNs + quarterNs) : periodNs;
+  const inputLastNs = clockName ? periodNs + quarterNs : periodNs;
+
+  const normalizedPorts = [];
+  const seenPort = new Set();
+  if (clockName) {
+    seenPort.add(clockName);
+    normalizedPorts.push({ name: clockName, width: 1, dir: 'INPUT', isClock: true });
+  }
+  for (const p of ports) {
+    if (!p || !p.name || seenPort.has(p.name)) continue;
+    seenPort.add(p.name);
+    normalizedPorts.push({
+      name: String(p.name),
+      width: Math.max(1, Number(p.width || 1)),
+      dir: String(p.dir || p.direction || 'INPUT').toUpperCase() === 'OUTPUT' ? 'OUTPUT' : 'INPUT',
+      isClock: false,
+    });
+  }
+
+  const signalBlocks = [];
+  const transitionBlocks = [];
+  const displayBlocks = [];
+  let treeIdx = 0;
+
+  for (const port of normalizedPorts) {
+    const parentIdx = treeIdx++;
+    const isBus = port.width > 1;
+    signalBlocks.push([
+      `SIGNAL("${port.name}")`,
+      '{',
+      '\tVALUE_TYPE = NINE_LEVEL_BIT;',
+      `\tSIGNAL_TYPE = ${isBus ? 'BUS' : 'SINGLE_BIT'};`,
+      `\tWIDTH = ${port.width};`,
+      `\tLSB_INDEX = ${isBus ? 0 : -1};`,
+      `\tDIRECTION = ${port.dir};`,
+      '\tPARENT = "";',
+      '}',
+    ].join('\n'));
+
+    const childIndices = [];
+    if (isBus) {
+      for (let b = port.width - 1; b >= 0; b--) {
+        const bitIdx = treeIdx++;
+        childIndices.push(bitIdx);
+        const bitName = `${port.name}[${b}]`;
+        signalBlocks.push([
+          `SIGNAL("${bitName}")`,
+          '{',
+          '\tVALUE_TYPE = NINE_LEVEL_BIT;',
+          '\tSIGNAL_TYPE = SINGLE_BIT;',
+          '\tWIDTH = 1;',
+          '\tLSB_INDEX = -1;',
+          `\tDIRECTION = ${port.dir};`,
+          `\tPARENT = "${port.name}";`,
+          '}',
+        ].join('\n'));
+
+        if (port.dir === 'OUTPUT') {
+          transitionBlocks.push(buildRleTransitionList(bitName, ['x'], simTimeNs));
+        } else {
+          const levels = [];
+          for (let ci = 0; ci < totalCycles; ci++) {
+            const vec = vectors[ci] || {};
+            const raw = vec[port.name] ?? vec?.inputs?.[port.name] ?? vec?.in?.[port.name];
+            const bits = parseGoldenVectorBits(raw, port.width);
+            // bits is MSB-first: index 0 corresponds to bit width-1
+            const ch = bits[port.width - 1 - b] || '0';
+            levels.push(ch);
+          }
+          transitionBlocks.push(buildRleTransitionList(bitName, levels, periodNs, inputFirstNs, inputLastNs));
+        }
+
+        displayBlocks.push([
+          'DISPLAY_LINE',
+          '{',
+          `\tCHANNEL = "${bitName}";`,
+          '\tEXPAND_STATUS = COLLAPSED;',
+          '\tRADIX = Binary;',
+          `\tTREE_INDEX = ${bitIdx};`,
+          '\tTREE_LEVEL = 1;',
+          `\tPARENT = ${parentIdx};`,
+          '}',
+        ].join('\n'));
+      }
+      displayBlocks.splice(
+        displayBlocks.length - port.width,
+        0,
+        [
+          'DISPLAY_LINE',
+          '{',
+          `\tCHANNEL = "${port.name}";`,
+          '\tEXPAND_STATUS = COLLAPSED;',
+          '\tRADIX = Unsigned;',
+          `\tTREE_INDEX = ${parentIdx};`,
+          '\tTREE_LEVEL = 0;',
+          `\tCHILDREN = ${childIndices.join(', ')};`,
+          '}',
+        ].join('\n')
+      );
+    } else {
+      if (port.isClock) {
+        if (explicitClockLevels) {
+          const clkLevels = [];
+          for (let ci = 0; ci < totalCycles; ci++) {
+            const vec = vectors[ci] || {};
+            const raw = vec[port.name] ?? vec?.inputs?.[port.name] ?? vec?.in?.[port.name];
+            clkLevels.push(parseGoldenVectorBits(raw, 1));
+          }
+          if (clkLevels[0] === '1') {
+            // Prepend a brief 0 lead-in so cycle 0 gets a clean rising edge inside its period.
+            const segs = [
+              { val: '0', dur: quarterNs },
+              { val: '1', dur: periodNs - quarterNs },
+              ...clkLevels.slice(1).map((val) => ({ val, dur: periodNs })),
+            ];
+            transitionBlocks.push(formatRleSegments(port.name, segs));
+          } else {
+            transitionBlocks.push(buildRleTransitionList(port.name, clkLevels, periodNs, periodNs, periodNs));
+          }
+        } else {
+          transitionBlocks.push([
+            `TRANSITION_LIST("${port.name}")`,
+            '{',
+            '\tNODE',
+            '\t{',
+            '\t\tREPEAT = 1;',
+            '\t\tNODE',
+            '\t\t{',
+            `\t\t\tREPEAT = ${totalCycles};`,
+            `\t\t\tLEVEL 0 FOR ${halfNs.toFixed(1)};`,
+            `\t\t\tLEVEL 1 FOR ${halfNs.toFixed(1)};`,
+            '\t\t}',
+            '\t}',
+            '}',
+          ].join('\n'));
+        }
+      } else if (port.dir === 'OUTPUT') {
+        transitionBlocks.push(buildRleTransitionList(port.name, ['x'], simTimeNs));
+      } else {
+        const levels = [];
+        for (let ci = 0; ci < totalCycles; ci++) {
+          const vec = vectors[ci] || {};
+          const raw = vec[port.name] ?? vec?.inputs?.[port.name] ?? vec?.in?.[port.name];
+          levels.push(parseGoldenVectorBits(raw, 1));
+        }
+        transitionBlocks.push(buildClockedInputTransitionList(port.name, levels, periodNs, inputFirstNs, inputLastNs, Boolean(clockName)));
+      }
+
+      displayBlocks.push([
+        'DISPLAY_LINE',
+        '{',
+        `\tCHANNEL = "${port.name}";`,
+        '\tEXPAND_STATUS = COLLAPSED;',
+        '\tRADIX = Binary;',
+        `\tTREE_INDEX = ${parentIdx};`,
+        '\tTREE_LEVEL = 0;',
+        '}',
+      ].join('\n'));
+    }
+  }
+
+  const content = [
+    '/*',
+    'Auto-generated Vector Waveform File for Quartus II 13.0sp1 (Cyclone II)',
+    '*/',
+    '',
+    'HEADER',
+    '{',
+    '\tVERSION = 1;',
+    '\tTIME_UNIT = ns;',
+    `\tSIMULATION_TIME = ${simTimeNs.toFixed(1)};`,
+    `\tDATA_DURATION = ${simTimeNs.toFixed(1)};`,
+    '\tGRID_PHASE = 0.0;',
+    `\tGRID_PERIOD = ${halfNs.toFixed(1)};`,
+    '\tGRID_DUTY_CYCLE = 50;',
+    '}',
+    '',
+    signalBlocks.join('\n\n'),
+    '',
+    transitionBlocks.join('\n\n'),
+    '',
+    displayBlocks.join('\n\n'),
+    '',
+    'TIME_BAR',
+    '{',
+    '\tTIME = 0;',
+    '\tMASTER = TRUE;',
+    '}',
+    ';',
+    '',
+  ].join('\n');
+
+  fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+  fs.writeFileSync(outAbs, content, 'utf8');
+  return { vwfPath: outAbs, vwfRel: outRel, cycles: totalCycles, simTimeNs, explicitClockLevels };
+}
+
+function getExpectedObjFromVector(v) {
+  if (!v || typeof v !== 'object') return null;
+  return v.expected_outputs || v.outputs || v.expected || v.out || null;
+}
+
+function parseVcdTimescalePs(headerText) {
+  const m = String(headerText || '').match(/\$timescale\s*([\s\S]*?)\$end/i);
+  if (!m) return { mulPs: 1n, divPs: 1n };
+  const tm = m[1].match(/(\d+)\s*(fs|ps|ns|us|ms|s)\b/i);
+  if (!tm) return { mulPs: 1n, divPs: 1n };
+  const num = BigInt(tm[1]);
+  const unit = tm[2].toLowerCase();
+  if (unit === 'fs') return { mulPs: num, divPs: 1000n };
+  if (unit === 'ps') return { mulPs: num, divPs: 1n };
+  if (unit === 'ns') return { mulPs: num * 1000n, divPs: 1n };
+  if (unit === 'us') return { mulPs: num * 1000000n, divPs: 1n };
+  if (unit === 'ms') return { mulPs: num * 1000000000n, divPs: 1n };
+  return { mulPs: num * 1000000000000n, divPs: 1n };
+}
+
+/**
+ * Verify a post-synthesis Quartus VCD trace (`QUARTUS_VCD_EXPORT`) cycle-by-cycle against golden `expected_outputs`.
+ */
+export function verifyQuartusSimVcdOutputs(vcdText, options = {}) {
+  const vectors = Array.isArray(options.vectors) ? options.vectors : [];
+  const ports = Array.isArray(options.ports) ? options.ports : [];
+  const clockPeriodNs = Math.max(2, Number(options.clockPeriodNs || QUARTUS_DEFAULTS.clockPeriodNs));
+  const clockDomain = normalizeClockDomain(
+    options.clockDomain,
+    ports.filter((p) => String(p?.dir || p?.direction || 'INPUT').toUpperCase() !== 'OUTPUT')
+  );
+  const resetPolarity = String(options.resetPolarity || 'none').toLowerCase();
+  const outputSpecs = ports
+    .filter((p) => String(p?.dir || '').toUpperCase() === 'OUTPUT' && p?.name)
+    .map((p) => ({ name: String(p.name), width: Math.max(1, Number(p.width || 1)) }));
+
+  if (!vcdText || typeof vcdText !== 'string' || outputSpecs.length === 0 || vectors.length === 0 || !vectors.some((v) => getExpectedObjFromVector(v))) {
+    return { verified: false, skipped: true, checkedCycles: 0, mismatches: 0, firstMismatch: null, firstActiveClockCycle: 0, preClockUnknownCycles: 0 };
+  }
+
+  let firstActiveClockCycle = 0;
+  if (clockDomain && clockDomain !== 'combinational' && clockDomain !== 'none' && !resetPolarity.startsWith('async_')) {
+    const getClkBit = (v) => {
+      const raw = v?.[clockDomain] ?? v?.inputs?.[clockDomain] ?? v?.in?.[clockDomain];
+      return raw === undefined || raw === null ? null : parseGoldenVectorBits(raw, 1);
+    };
+    if (vectors.length >= 2 && getClkBit(vectors[0]) === '0') {
+      let edgeIdx = vectors.length;
+      for (let ci = 1; ci < vectors.length; ci++) {
+        if (getClkBit(vectors[ci - 1]) === '0' && getClkBit(vectors[ci]) === '1') {
+          edgeIdx = ci;
+          break;
+        }
+      }
+      firstActiveClockCycle = edgeIdx;
+    }
+  }
+
+  const headerEnd = vcdText.indexOf('$enddefinitions');
+  const header = headerEnd >= 0 ? vcdText.slice(0, headerEnd) : vcdText;
+  const timescale = parseVcdTimescalePs(header);
+
+  const nameToVar = new Map();
+  const curScope = [];
+  for (const line of header.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const sc = trimmed.match(/^\$scope\s+\S+\s+(\S+)/i);
+    if (sc) {
+      curScope.push(sc[1]);
+      continue;
+    }
+    if (/^\$upscope\b/i.test(trimmed)) {
+      curScope.pop();
+      continue;
+    }
+    const vm = trimmed.match(/^\$var\s+\S+\s+(\d+)\s+(\S+)\s+(.+?)\s+\$end$/i);
+    if (!vm) continue;
+    const width = Number(vm[1]);
+    const id = vm[2];
+    const rawName = vm[3].trim();
+    const busMatch = rawName.match(/^(.+?)\s*\[\d+:\d+\]$/);
+    const bitMatch = rawName.match(/^(.+?)\s*\[(\d+)\]$/);
+    const cleanName = busMatch
+      ? busMatch[1].trim()
+      : bitMatch
+        ? `${bitMatch[1].trim()}[${bitMatch[2]}]`
+        : rawName;
+    const depth = curScope.length;
+    const prev = nameToVar.get(cleanName);
+    if (!prev || depth < prev.depth) {
+      nameToVar.set(cleanName, { id, width, depth });
+    }
+  }
+
+  const wantedIds = new Map();
+  for (const spec of outputSpecs) {
+    const direct = nameToVar.get(spec.name) || (spec.width === 1 ? nameToVar.get(`${spec.name}[0]`) : null);
+    if (direct) {
+      wantedIds.set(direct.id, { kind: 'bus', name: spec.name, width: spec.width });
+    } else if (spec.width > 1) {
+      for (let b = 0; b < spec.width; b++) {
+        const bitVar = nameToVar.get(`${spec.name}[${b}]`);
+        if (bitVar) wantedIds.set(bitVar.id, { kind: 'bit', name: spec.name, bit: b });
+      }
+    }
+  }
+
+  const values = {};
+  for (const s of outputSpecs) {
+    values[s.name] = s.width === 1 ? 'x' : Array(s.width).fill('x');
+  }
+
+  const periodPs = BigInt(Math.round(clockPeriodNs * 1000));
+  const strobeOffsetPs = BigInt(Math.round(clockPeriodNs * 600));
+  const sampleTimes = vectors.map((_, ci) => BigInt(ci) * periodPs + strobeOffsetPs);
+
+  let sampleIdx = 0;
+  let checkedCycles = 0;
+  let mismatches = 0;
+  let preClockUnknownCycles = 0;
+  let firstMismatch = null;
+
+  const checkCycle = (ci) => {
+    const expObj = getExpectedObjFromVector(vectors[ci]);
+    if (!expObj || typeof expObj !== 'object') return;
+    checkedCycles += 1;
+    const allowPreClockUnknown = ci < firstActiveClockCycle;
+    let countedPreClockUnknownThisCycle = false;
+    for (const spec of outputSpecs) {
+      const expRaw = expObj[spec.name];
+      if (expRaw === undefined || expRaw === null) continue;
+      const expBits = parseGoldenVectorBits(expRaw, spec.width);
+      const rawActual = spec.width === 1
+        ? String(values[spec.name]).toLowerCase()
+        : values[spec.name].slice().reverse().join('').toLowerCase();
+      const actualBits = rawActual.length >= spec.width ? rawActual.slice(-spec.width) : rawActual.padStart(spec.width, 'x');
+
+      let portMismatch = false;
+      for (let i = 0; i < spec.width; i++) {
+        const eb = expBits[i];
+        if (eb === 'x' || eb === '?') continue;
+        const ab = actualBits[i];
+        if (allowPreClockUnknown && (ab === 'x' || ab === 'z' || ab === 'u')) {
+          if (!countedPreClockUnknownThisCycle) {
+            preClockUnknownCycles += 1;
+            countedPreClockUnknownThisCycle = true;
+          }
+          continue;
+        }
+        if (ab !== eb) {
+          portMismatch = true;
+          break;
+        }
+      }
+      if (portMismatch) {
+        mismatches += 1;
+        if (!firstMismatch) {
+          firstMismatch = {
+            cycle: ci,
+            timeNs: Number(sampleTimes[ci]) / 1000,
+            signal: spec.name,
+            got: actualBits,
+            expected: expBits,
+            hasUnknown: /[xzu]/i.test(actualBits),
+          };
+        }
+      }
+    }
+  };
+
+  const body = headerEnd >= 0 ? vcdText.slice(headerEnd + '$enddefinitions'.length) : '';
+  let inComment = false;
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (inComment) {
+      if (/\$end\b/i.test(line)) inComment = false;
+      continue;
+    }
+    if (/^\$comment\b/i.test(line)) {
+      if (!/\$end\b/i.test(line)) inComment = true;
+      continue;
+    }
+    if (line.startsWith('$')) continue;
+    if (line.startsWith('#')) {
+      const ticksStr = line.slice(1).trim();
+      if (!/^\d+$/.test(ticksStr)) continue;
+      const tPs = (BigInt(ticksStr) * timescale.mulPs) / timescale.divPs;
+      while (sampleIdx < sampleTimes.length && tPs >= sampleTimes[sampleIdx]) {
+        checkCycle(sampleIdx);
+        sampleIdx += 1;
+      }
+      if (sampleIdx >= sampleTimes.length) break;
+      continue;
+    }
+
+    let id;
+    let val;
+    if (line[0] === 'b' || line[0] === 'B' || line[0] === 'r' || line[0] === 'R') {
+      const sp = line.search(/\s/);
+      if (sp < 0) continue;
+      val = line.slice(1, sp).toLowerCase();
+      id = line.slice(sp + 1).trim();
+    } else {
+      val = line[0].toLowerCase();
+      id = line.slice(1).trim();
+    }
+    const meta = wantedIds.get(id);
+    if (!meta) continue;
+    if (meta.kind === 'bus') {
+      if (meta.width === 1) {
+        values[meta.name] = val;
+      } else {
+        const lead = val[0] === 'x' || val[0] === 'z' || val[0] === 'u' ? val[0] : '0';
+        const padded = val.length >= meta.width ? val.slice(-meta.width) : val.padStart(meta.width, lead);
+        for (let b = 0; b < meta.width; b++) {
+          values[meta.name][b] = padded[meta.width - 1 - b];
+        }
+      }
+    } else {
+      values[meta.name][meta.bit] = val;
+    }
+  }
+
+  while (sampleIdx < sampleTimes.length) {
+    checkCycle(sampleIdx);
+    sampleIdx += 1;
+  }
+
+  return { verified: true, skipped: false, checkedCycles, mismatches, firstMismatch, firstActiveClockCycle, preClockUnknownCycles };
+}
+
+/**
+ * Patch an existing `.vwf` file in-place to add `DATA_DURATION = <SIMULATION_TIME>;`
+ * if missing (required by Quartus II 13.0sp1 Simulation Waveform Editor GUI Tcl script).
+ */
+export function ensureVwfDataDuration(vwfAbsPath) {
+  if (!vwfAbsPath || !fs.existsSync(vwfAbsPath)) return false;
+  try {
+    const raw = fs.readFileSync(vwfAbsPath, 'utf8');
+    if (/\bDATA_DURATION\s*=/i.test(raw)) return false;
+    const simMatch = raw.match(/^([ \t]*)SIMULATION_TIME\s*=\s*([^;]+);/im);
+    if (!simMatch) return false;
+    const indent = simMatch[1] || '\t';
+    const durVal = simMatch[2].trim();
+    const patched = raw.replace(
+      simMatch[0],
+      `${simMatch[0]}\n${indent}DATA_DURATION = ${durVal};`
+    );
+    fs.writeFileSync(vwfAbsPath, patched, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parse TimeQuest `<top>.sta.rpt` for Fmax (MHz), Worst-case Slack (ns), and Propagation Delay (ns).
+ */
+export function parseQuartusStaReport(cwd, top) {
+  const staPath = [
+    path.join(cwd, 'output_files', `${top}.sta.rpt`),
+    path.join(cwd, `${top}.sta.rpt`),
+  ].find((p) => fs.existsSync(p)) || null;
+
+  if (!staPath) {
+    return {
+      sta_report_path: null,
+      fmax_mhz: null,
+      restricted_fmax_mhz: null,
+      worst_setup_slack_ns: null,
+      max_prop_delay_ns: null,
+    };
+  }
+
+  const text = fs.readFileSync(staPath, 'utf8');
+  let fmaxMhz = null;
+  let restrictedFmaxMhz = null;
+  let worstSetupSlackNs = null;
+  let maxPropDelayNs = null;
+
+  const fmaxSection = text.match(/Slow Model Fmax Summary[\s\S]*?(?:\n-{10,}|\n\s*\n\s*;|\n\s*$)/i)?.[0] || text;
+  for (const m of fmaxSection.matchAll(/;\s*([\d.]+)\s*MHz\s*;\s*([\d.]+)\s*MHz\s*;\s*([^;\r\n]+);/gi)) {
+    const f = Number(m[1]);
+    const rf = Number(m[2]);
+    if (Number.isFinite(f) && (fmaxMhz === null || f < fmaxMhz)) fmaxMhz = f;
+    if (Number.isFinite(rf) && (restrictedFmaxMhz === null || rf < restrictedFmaxMhz)) restrictedFmaxMhz = rf;
+  }
+
+  const slackMatch = text.match(/;\s*Worst-case Slack\s*;\s*(-?[\d.]+)\s*;/i);
+  if (slackMatch) {
+    const sv = Number(slackMatch[1]);
+    if (Number.isFinite(sv)) worstSetupSlackNs = sv;
+  }
+  if (worstSetupSlackNs === null) {
+    const staSummaryPath = [
+      path.join(cwd, 'output_files', `${top}.sta.summary`),
+      path.join(cwd, `${top}.sta.summary`),
+    ].find((p) => fs.existsSync(p));
+    if (staSummaryPath) {
+      const sumText = fs.readFileSync(staSummaryPath, 'utf8');
+      for (const sm of sumText.matchAll(/\bSlack\s*:\s*(-?[\d.]+)/gi)) {
+        const sv = Number(sm[1]);
+        if (Number.isFinite(sv) && (worstSetupSlackNs === null || sv < worstSetupSlackNs)) {
+          worstSetupSlackNs = sv;
+        }
+      }
+    }
+  }
+
+  const delaySection =
+    text.match(/;\s*Propagation Delay\s*;\s*\r?\n\+[-+]+\+\s*\r?\n;[^\r\n]*Input Port[^\r\n]*\r?\n\+[-+]+\+\s*\r?\n([\s\S]*?)\+[-+]+\+/i)?.[1] || '';
+  for (const row of delaySection.split(/\r?\n/)) {
+    if (!row.trim().startsWith(';')) continue;
+    const cols = row.split(';').map((c) => c.trim()).filter(Boolean);
+    if (cols.length < 3 || /^Input Port$/i.test(cols[0])) continue;
+    for (let i = 2; i < cols.length; i++) {
+      const val = Number(cols[i]);
+      if (Number.isFinite(val) && (maxPropDelayNs === null || val > maxPropDelayNs)) {
+        maxPropDelayNs = val;
+      }
+    }
+  }
+
+  return {
+    sta_report_path: normPosix(path.relative(cwd, staPath)),
+    fmax_mhz: fmaxMhz,
+    restricted_fmax_mhz: restrictedFmaxMhz,
+    worst_setup_slack_ns: worstSetupSlackNs,
+    max_prop_delay_ns: maxPropDelayNs,
+  };
+}
+
+/**
+ * Parse Quartus II 13.0sp1 `<top>.map.summary`, `<top>.map.rpt`, `<top>.sim.rpt`, and stdout logs.
+ * Explicitly counts inferred latches (`Warning (10240)` and RPT inferred latch entries).
+ */
+export function parseQuartusMapReport(cwd, top, combinedLog = '') {
+  const candidates = [
+    path.join(cwd, 'output_files', `${top}.map.summary`),
+    path.join(cwd, `${top}.map.summary`),
+  ];
+  const rptCandidates = [
+    path.join(cwd, 'output_files', `${top}.map.rpt`),
+    path.join(cwd, `${top}.map.rpt`),
+  ];
+  const simRptCandidates = [
+    path.join(cwd, 'output_files', `${top}.sim.rpt`),
+    path.join(cwd, `${top}.sim.rpt`),
+  ];
+
+  const summaryPath = candidates.find((p) => fs.existsSync(p)) || null;
+  const rptPath = rptCandidates.find((p) => fs.existsSync(p)) || null;
+  const simRptPath = simRptCandidates.find((p) => fs.existsSync(p)) || null;
+
+  const summaryText = summaryPath ? fs.readFileSync(summaryPath, 'utf8') : '';
+  const rptText = rptPath ? fs.readFileSync(rptPath, 'utf8') : '';
+  const simText = simRptPath ? fs.readFileSync(simRptPath, 'utf8') : '';
+  const fullText = [combinedLog, summaryText, rptText].filter(Boolean).join('\n');
+
+  const extractInt = (re) => {
+    const m = summaryText.match(re) || fullText.match(re);
+    return m ? Number(String(m[1]).replace(/,/g, '')) : null;
+  };
+  const extractStr = (re) => {
+    const m = summaryText.match(re);
+    return m ? m[1].trim() : null;
+  };
+
+  const latchWarnings = [];
+  for (const line of fullText.split(/\r?\n/)) {
+    if (/Warning\s*\(10240\)/i.test(line) && /latch/i.test(line)) {
+      latchWarnings.push(line.trim());
+    }
+  }
+
+  let latchCount = latchWarnings.length;
+  const rptLatchRows = rptText.match(/Number of latches inferred[^0-9]*(\d+)/i);
+  if (rptLatchRows) {
+    latchCount = Math.max(latchCount, Number(rptLatchRows[1]));
+  }
+
+  const errors = [];
+  for (const line of String(combinedLog || '').split(/\r?\n/)) {
+    if (/^\s*Error\s*\(\d+\):/i.test(line)) errors.push(line.trim());
+  }
+
+  const leTotal = extractInt(/Total logic elements\s*:\s*([\d,]+)/i);
+  const combFunc = extractInt(/Total combinational functions\s*:\s*([\d,]+)/i);
+  const regDed = extractInt(/Dedicated logic registers\s*:\s*([\d,]+)/i);
+  const totalRegs = extractInt(/Total registers\s*:\s*([\d,]+)/i) ?? regDed;
+  const totalPins = extractInt(/Total pins\s*:\s*([\d,]+)/i);
+  const memBits = extractInt(/Total memory bits\s*:\s*([\d,]+)/i);
+  const mul9 = extractInt(/Embedded Multiplier 9-bit elements\s*:\s*([\d,]+)/i);
+
+  let simCoverage = null;
+  const covMatch =
+    simText.match(/Simulation Coverage\s*[;:]\s*([\d.]+\s*%)/i) ||
+    simText.match(/Total coverage\s*[;:]\s*([\d.]+\s*%)/i);
+  if (covMatch) simCoverage = covMatch[1].replace(/\s+/g, ' ').trim();
+
+  const staStats = parseQuartusStaReport(cwd, top);
+
+  return {
+    family: extractStr(/Family\s*:\s*(.+)/i) || QUARTUS_DEFAULTS.family,
+    device: extractStr(/Device\s*:\s*(.+)/i) || QUARTUS_DEFAULTS.device,
+    quartus_version: extractStr(/Quartus II .*? Version\s*:\s*([^\r\n]+)/i) || '13.0.1 SP1',
+    top_entity: extractStr(/Top-level Entity Name\s*:\s*(.+)/i) || top,
+    total_logic_elements: leTotal ?? 0,
+    combinational_functions: combFunc ?? 0,
+    dedicated_logic_registers: regDed ?? 0,
+    total_registers: totalRegs ?? 0,
+    dff_count: totalRegs ?? 0,
+    cells_total: leTotal ?? combFunc ?? 0,
+    total_pins: totalPins ?? 0,
+    total_memory_bits: memBits ?? 0,
+    embedded_multiplier_9bit: mul9 ?? 0,
+    latch_count: latchCount,
+    latch_warnings: latchWarnings,
+    error_count: errors.length,
+    errors,
+    sim_coverage: simCoverage,
+    fmax_mhz: staStats.fmax_mhz,
+    restricted_fmax_mhz: staStats.restricted_fmax_mhz,
+    worst_setup_slack_ns: staStats.worst_setup_slack_ns,
+    max_prop_delay_ns: staStats.max_prop_delay_ns,
+    summary_path: summaryPath ? normPosix(path.relative(cwd, summaryPath)) : null,
+    sim_report_path: simRptPath ? normPosix(path.relative(cwd, simRptPath)) : null,
+    sta_report_path: staStats.sta_report_path,
+  };
+}

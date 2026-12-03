@@ -1,0 +1,16 @@
+# Strict Single-Provider Lock-In Overlay (`spec2rtl-studio`)
+# Layer AFTER `config/studio.patch.yml` to enforce strict official provider routing (disables llm-pi-ai).
+
+- id: llm-pi-ai
+  disabled: true
+
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: deepseek-chat
+
+- id: rtl-studio-host
+  config:
+    strictDeepSeekOnly: true
+    strictMultiagent: true
+    decisionDriver: calibrated-local

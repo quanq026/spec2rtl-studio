@@ -1,0 +1,867 @@
+{
+  "generatedAt": "2026-12-03T03:15:33.067Z",
+  "parallelJobs": 4,
+  "suiteWallClockSec": 1016.62,
+  "cases": [
+    "t1_nand_johnson",
+    "t2_sync_fifo"
+  ],
+  "cells": [
+    {
+      "key": "m00_cm-off_dm-off",
+      "label": "CodeMode=OFF · Decision=OFF",
+      "codeMode": "off",
+      "decisionModel": "off",
+      "passed": 2,
+      "total": 2,
+      "totalDurationSec": 860.24,
+      "totalSteps": 85,
+      "totalRunCodeCalls": 0,
+      "totalToolCalls": 68,
+      "totalLiquidCalls": 0,
+      "totalLiquidTokens": 0,
+      "totalInputTokens": 404018,
+      "totalCachedTokens": 669824,
+      "totalOutputTokens": 35963,
+      "totalTokens": 1109805,
+      "totalLlmUsd": 0.065082,
+      "totalLiquidBilledUsd": 0,
+      "totalLiquidEstUsd": 0,
+      "totalBilledUsd": 0.065082,
+      "totalWithLiquidUsd": 0.065082,
+      "cases": [
+        {
+          "id": "t1_nand_johnson",
+          "name": "NAND DFF + 3-bit Johnson Counter (Quartus Cyclone II)",
+          "profile": "quartus_cyclone2",
+          "codeMode": "off",
+          "decisionModel": "off",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 383.47,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 2,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 36,
+            "runCodeCalls": 0,
+            "globCalls": 2,
+            "quartusRuns": 1,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 44,
+              "parentSteps": 8,
+              "subagentSteps": 36,
+              "uncachedInputTokens": 233535,
+              "cacheReadTokens": 321664,
+              "cacheWriteTokens": 0,
+              "outputTokens": 14635,
+              "totalTokens": 569834,
+              "costUsd": 0.03388764,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 8,
+                  "uncachedInputTokens": 54806,
+                  "cacheReadTokens": 37120,
+                  "outputTokens": 2318,
+                  "totalTokens": 94244,
+                  "costUsd": 0.0070108
+                },
+                "spec-architect": {
+                  "steps": 8,
+                  "uncachedInputTokens": 32728,
+                  "cacheReadTokens": 62464,
+                  "outputTokens": 3761,
+                  "totalTokens": 98953,
+                  "costUsd": 0.00577794
+                },
+                "python-golden-coder": {
+                  "steps": 16,
+                  "uncachedInputTokens": 82317,
+                  "cacheReadTokens": 126080,
+                  "outputTokens": 5576,
+                  "totalTokens": 213973,
+                  "costUsd": 0.0122805
+                },
+                "rtl-workhorse": {
+                  "steps": 12,
+                  "uncachedInputTokens": 63684,
+                  "cacheReadTokens": 96000,
+                  "outputTokens": 2980,
+                  "totalTokens": 162664,
+                  "costUsd": 0.0088184
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 44,
+                  "uncachedInputTokens": 233535,
+                  "cacheReadTokens": 321664,
+                  "outputTokens": 14635,
+                  "totalTokens": 569834,
+                  "costUsd": 0.03388764
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 4,
+              "disabledDecisions": 4,
+              "externalCalls": 0,
+              "fastPathCalls": 0,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 0,
+              "billedCostUsd": 0,
+              "estimatedLiquidInputTokens": 0,
+              "estimatedLiquidCostUsd": 0
+            },
+            "totalBilledCostUsd": 0.03388764,
+            "totalWithProjectedLiquidUsd": 0.03388764
+          }
+        },
+        {
+          "id": "t2_sync_fifo",
+          "name": "Synchronous Parameterized FIFO (native_sv)",
+          "profile": "native_sv",
+          "codeMode": "off",
+          "decisionModel": "off",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 476.77,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 1,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 32,
+            "runCodeCalls": 0,
+            "globCalls": 1,
+            "quartusRuns": 0,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 41,
+              "parentSteps": 8,
+              "subagentSteps": 33,
+              "uncachedInputTokens": 170483,
+              "cacheReadTokens": 348160,
+              "cacheWriteTokens": 0,
+              "outputTokens": 21328,
+              "totalTokens": 539971,
+              "costUsd": 0.0311939,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 8,
+                  "uncachedInputTokens": 41590,
+                  "cacheReadTokens": 49024,
+                  "outputTokens": 1834,
+                  "totalTokens": 92448,
+                  "costUsd": 0.00556624
+                },
+                "spec-architect": {
+                  "steps": 8,
+                  "uncachedInputTokens": 29617,
+                  "cacheReadTokens": 88832,
+                  "outputTokens": 7605,
+                  "totalTokens": 126054,
+                  "costUsd": 0.00765252
+                },
+                "python-golden-coder": {
+                  "steps": 12,
+                  "uncachedInputTokens": 43071,
+                  "cacheReadTokens": 101504,
+                  "outputTokens": 8587,
+                  "totalTokens": 153162,
+                  "costUsd": 0.00961564
+                },
+                "rtl-workhorse": {
+                  "steps": 13,
+                  "uncachedInputTokens": 56205,
+                  "cacheReadTokens": 108800,
+                  "outputTokens": 3302,
+                  "totalTokens": 168307,
+                  "costUsd": 0.0083595
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 41,
+                  "uncachedInputTokens": 170483,
+                  "cacheReadTokens": 348160,
+                  "outputTokens": 21328,
+                  "totalTokens": 539971,
+                  "costUsd": 0.0311939
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 9,
+              "disabledDecisions": 9,
+              "externalCalls": 0,
+              "fastPathCalls": 0,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 0,
+              "billedCostUsd": 0,
+              "estimatedLiquidInputTokens": 0,
+              "estimatedLiquidCostUsd": 0
+            },
+            "totalBilledCostUsd": 0.0311939,
+            "totalWithProjectedLiquidUsd": 0.0311939
+          }
+        }
+      ],
+      "deltaVsBaselinePct": 0
+    },
+    {
+      "key": "m01_cm-off_dm-on",
+      "label": "CodeMode=OFF · Decision=ON (liquid/d1.3-ultra)",
+      "codeMode": "off",
+      "decisionModel": "on",
+      "passed": 2,
+      "total": 2,
+      "totalDurationSec": 1015.97,
+      "totalSteps": 107,
+      "totalRunCodeCalls": 0,
+      "totalToolCalls": 88,
+      "totalLiquidCalls": 3,
+      "totalLiquidTokens": 1771,
+      "totalInputTokens": 488104,
+      "totalCachedTokens": 916608,
+      "totalOutputTokens": 43363,
+      "totalTokens": 1448075,
+      "totalLlmUsd": 0.079658,
+      "totalLiquidBilledUsd": 0.000074,
+      "totalLiquidEstUsd": 0.000074,
+      "totalBilledUsd": 0.079732,
+      "totalWithLiquidUsd": 0.079732,
+      "cases": [
+        {
+          "id": "t1_nand_johnson",
+          "name": "NAND DFF + 3-bit Johnson Counter (Quartus Cyclone II)",
+          "profile": "quartus_cyclone2",
+          "codeMode": "off",
+          "decisionModel": "on",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 529.43,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 2,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 49,
+            "runCodeCalls": 0,
+            "globCalls": 2,
+            "quartusRuns": 0,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 60,
+              "parentSteps": 12,
+              "subagentSteps": 48,
+              "uncachedInputTokens": 263360,
+              "cacheReadTokens": 580992,
+              "cacheWriteTokens": 0,
+              "outputTokens": 21878,
+              "totalTokens": 866230,
+              "costUsd": 0.04308492,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 12,
+                  "uncachedInputTokens": 49471,
+                  "cacheReadTokens": 99840,
+                  "outputTokens": 2675,
+                  "totalTokens": 151986,
+                  "costUsd": 0.007283
+                },
+                "spec-architect": {
+                  "steps": 8,
+                  "uncachedInputTokens": 43763,
+                  "cacheReadTokens": 58240,
+                  "outputTokens": 4222,
+                  "totalTokens": 106225,
+                  "costUsd": 0.0070697
+                },
+                "python-golden-coder": {
+                  "steps": 31,
+                  "uncachedInputTokens": 128684,
+                  "cacheReadTokens": 355584,
+                  "outputTokens": 11665,
+                  "totalTokens": 495933,
+                  "costUsd": 0.02225674
+                },
+                "rtl-workhorse": {
+                  "steps": 9,
+                  "uncachedInputTokens": 41442,
+                  "cacheReadTokens": 67328,
+                  "outputTokens": 3316,
+                  "totalTokens": 112086,
+                  "costUsd": 0.00647548
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 60,
+                  "uncachedInputTokens": 263360,
+                  "cacheReadTokens": 580992,
+                  "outputTokens": 21878,
+                  "totalTokens": 866230,
+                  "costUsd": 0.04308492
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 3,
+              "disabledDecisions": 0,
+              "externalCalls": 2,
+              "fastPathCalls": 1,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 978,
+              "billedCostUsd": 0.00004104,
+              "estimatedLiquidInputTokens": 978,
+              "estimatedLiquidCostUsd": 0.00004104
+            },
+            "totalBilledCostUsd": 0.04312596,
+            "totalWithProjectedLiquidUsd": 0.04312596
+          }
+        },
+        {
+          "id": "t2_sync_fifo",
+          "name": "Synchronous Parameterized FIFO (native_sv)",
+          "profile": "native_sv",
+          "codeMode": "off",
+          "decisionModel": "on",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 486.54,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 1,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 39,
+            "runCodeCalls": 0,
+            "globCalls": 1,
+            "quartusRuns": 0,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 47,
+              "parentSteps": 10,
+              "subagentSteps": 37,
+              "uncachedInputTokens": 224744,
+              "cacheReadTokens": 335616,
+              "cacheWriteTokens": 0,
+              "outputTokens": 21485,
+              "totalTokens": 581845,
+              "costUsd": 0.03657306,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 10,
+                  "uncachedInputTokens": 62347,
+                  "cacheReadTokens": 56192,
+                  "outputTokens": 2097,
+                  "totalTokens": 120636,
+                  "costUsd": 0.00784512
+                },
+                "spec-architect": {
+                  "steps": 16,
+                  "uncachedInputTokens": 77792,
+                  "cacheReadTokens": 108928,
+                  "outputTokens": 5377,
+                  "totalTokens": 192097,
+                  "costUsd": 0.01155698
+                },
+                "python-golden-coder": {
+                  "steps": 10,
+                  "uncachedInputTokens": 40006,
+                  "cacheReadTokens": 68992,
+                  "outputTokens": 5960,
+                  "totalTokens": 114958,
+                  "costUsd": 0.00767052
+                },
+                "rtl-workhorse": {
+                  "steps": 11,
+                  "uncachedInputTokens": 44599,
+                  "cacheReadTokens": 101504,
+                  "outputTokens": 8051,
+                  "totalTokens": 154154,
+                  "costUsd": 0.00950044
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 47,
+                  "uncachedInputTokens": 224744,
+                  "cacheReadTokens": 335616,
+                  "outputTokens": 21485,
+                  "totalTokens": 581845,
+                  "costUsd": 0.03657306
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 8,
+              "disabledDecisions": 0,
+              "externalCalls": 1,
+              "fastPathCalls": 7,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 793,
+              "billedCostUsd": 0.00003331,
+              "estimatedLiquidInputTokens": 793,
+              "estimatedLiquidCostUsd": 0.00003331
+            },
+            "totalBilledCostUsd": 0.03660637,
+            "totalWithProjectedLiquidUsd": 0.03660637
+          }
+        }
+      ],
+      "deltaVsBaselinePct": 22.51
+    },
+    {
+      "key": "m10_cm-on_dm-off",
+      "label": "CodeMode=ON · Decision=OFF",
+      "codeMode": "on",
+      "decisionModel": "off",
+      "passed": 2,
+      "total": 2,
+      "totalDurationSec": 670.54,
+      "totalSteps": 40,
+      "totalRunCodeCalls": 25,
+      "totalToolCalls": 85,
+      "totalLiquidCalls": 0,
+      "totalLiquidTokens": 0,
+      "totalInputTokens": 187952,
+      "totalCachedTokens": 421120,
+      "totalOutputTokens": 32075,
+      "totalTokens": 641147,
+      "totalLlmUsd": 0.039044,
+      "totalLiquidBilledUsd": 0,
+      "totalLiquidEstUsd": 0,
+      "totalBilledUsd": 0.039044,
+      "totalWithLiquidUsd": 0.039044,
+      "cases": [
+        {
+          "id": "t1_nand_johnson",
+          "name": "NAND DFF + 3-bit Johnson Counter (Quartus Cyclone II)",
+          "profile": "quartus_cyclone2",
+          "codeMode": "on",
+          "decisionModel": "off",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 385.16,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 2,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 55,
+            "runCodeCalls": 17,
+            "globCalls": 0,
+            "quartusRuns": 2,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 25,
+              "parentSteps": 10,
+              "subagentSteps": 15,
+              "uncachedInputTokens": 110666,
+              "cacheReadTokens": 284288,
+              "cacheWriteTokens": 0,
+              "outputTokens": 18518,
+              "totalTokens": 413472,
+              "costUsd": 0.02316848,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 10,
+                  "uncachedInputTokens": 49737,
+                  "cacheReadTokens": 101248,
+                  "outputTokens": 3602,
+                  "totalTokens": 154587,
+                  "costUsd": 0.00778718
+                },
+                "spec-architect": {
+                  "steps": 2,
+                  "uncachedInputTokens": 10506,
+                  "cacheReadTokens": 17152,
+                  "outputTokens": 1762,
+                  "totalTokens": 29420,
+                  "costUsd": 0.00210312
+                },
+                "python-golden-coder": {
+                  "steps": 10,
+                  "uncachedInputTokens": 38214,
+                  "cacheReadTokens": 128640,
+                  "outputTokens": 8631,
+                  "totalTokens": 175485,
+                  "costUsd": 0.0094233
+                },
+                "rtl-workhorse": {
+                  "steps": 3,
+                  "uncachedInputTokens": 12209,
+                  "cacheReadTokens": 37248,
+                  "outputTokens": 4523,
+                  "totalTokens": 53980,
+                  "costUsd": 0.00385488
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 25,
+                  "uncachedInputTokens": 110666,
+                  "cacheReadTokens": 284288,
+                  "outputTokens": 18518,
+                  "totalTokens": 413472,
+                  "costUsd": 0.02316848
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 5,
+              "disabledDecisions": 5,
+              "externalCalls": 0,
+              "fastPathCalls": 0,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 0,
+              "billedCostUsd": 0,
+              "estimatedLiquidInputTokens": 0,
+              "estimatedLiquidCostUsd": 0
+            },
+            "totalBilledCostUsd": 0.02316848,
+            "totalWithProjectedLiquidUsd": 0.02316848
+          }
+        },
+        {
+          "id": "t2_sync_fifo",
+          "name": "Synchronous Parameterized FIFO (native_sv)",
+          "profile": "native_sv",
+          "codeMode": "on",
+          "decisionModel": "off",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 285.38,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 1,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 30,
+            "runCodeCalls": 8,
+            "globCalls": 0,
+            "quartusRuns": 0,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 15,
+              "parentSteps": 7,
+              "subagentSteps": 8,
+              "uncachedInputTokens": 77286,
+              "cacheReadTokens": 136832,
+              "cacheWriteTokens": 0,
+              "outputTokens": 13557,
+              "totalTokens": 227675,
+              "costUsd": 0.01587542,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 7,
+                  "uncachedInputTokens": 43256,
+                  "cacheReadTokens": 56704,
+                  "outputTokens": 2154,
+                  "totalTokens": 102114,
+                  "costUsd": 0.00596964
+                },
+                "spec-architect": {
+                  "steps": 2,
+                  "uncachedInputTokens": 7063,
+                  "cacheReadTokens": 18432,
+                  "outputTokens": 1421,
+                  "totalTokens": 26916,
+                  "costUsd": 0.00160112
+                },
+                "python-golden-coder": {
+                  "steps": 2,
+                  "uncachedInputTokens": 10636,
+                  "cacheReadTokens": 16896,
+                  "outputTokens": 5848,
+                  "totalTokens": 33380,
+                  "costUsd": 0.00415656
+                },
+                "rtl-workhorse": {
+                  "steps": 4,
+                  "uncachedInputTokens": 16331,
+                  "cacheReadTokens": 44800,
+                  "outputTokens": 4134,
+                  "totalTokens": 65265,
+                  "costUsd": 0.0041481
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 15,
+                  "uncachedInputTokens": 77286,
+                  "cacheReadTokens": 136832,
+                  "outputTokens": 13557,
+                  "totalTokens": 227675,
+                  "costUsd": 0.01587542
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 2,
+              "disabledDecisions": 2,
+              "externalCalls": 0,
+              "fastPathCalls": 0,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 0,
+              "billedCostUsd": 0,
+              "estimatedLiquidInputTokens": 0,
+              "estimatedLiquidCostUsd": 0
+            },
+            "totalBilledCostUsd": 0.01587542,
+            "totalWithProjectedLiquidUsd": 0.01587542
+          }
+        }
+      ],
+      "deltaVsBaselinePct": -40.01
+    },
+    {
+      "key": "m11_cm-on_dm-on",
+      "label": "CodeMode=ON · Decision=ON (liquid/d1.3-ultra)",
+      "codeMode": "on",
+      "decisionModel": "on",
+      "passed": 2,
+      "total": 2,
+      "totalDurationSec": 838.76,
+      "totalSteps": 53,
+      "totalRunCodeCalls": 40,
+      "totalToolCalls": 124,
+      "totalLiquidCalls": 7,
+      "totalLiquidTokens": 4041,
+      "totalInputTokens": 240233,
+      "totalCachedTokens": 634240,
+      "totalOutputTokens": 38729,
+      "totalTokens": 913202,
+      "totalLlmUsd": 0.04973,
+      "totalLiquidBilledUsd": 0.00017,
+      "totalLiquidEstUsd": 0.00017,
+      "totalBilledUsd": 0.0499,
+      "totalWithLiquidUsd": 0.0499,
+      "cases": [
+        {
+          "id": "t1_nand_johnson",
+          "name": "NAND DFF + 3-bit Johnson Counter (Quartus Cyclone II)",
+          "profile": "quartus_cyclone2",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "exitCode": 124,
+          "timedOut": true,
+          "durationSec": 540.05,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 2,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 93,
+            "runCodeCalls": 29,
+            "globCalls": 5,
+            "quartusRuns": 2,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 35,
+              "parentSteps": 12,
+              "subagentSteps": 23,
+              "uncachedInputTokens": 150461,
+              "cacheReadTokens": 458624,
+              "cacheWriteTokens": 0,
+              "outputTokens": 23781,
+              "totalTokens": 632866,
+              "costUsd": 0.03152284,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 12,
+                  "uncachedInputTokens": 51169,
+                  "cacheReadTokens": 150912,
+                  "outputTokens": 3441,
+                  "totalTokens": 205522,
+                  "costUsd": 0.00834652
+                },
+                "spec-architect": {
+                  "steps": 3,
+                  "uncachedInputTokens": 10096,
+                  "cacheReadTokens": 31104,
+                  "outputTokens": 1479,
+                  "totalTokens": 42679,
+                  "costUsd": 0.00206014
+                },
+                "python-golden-coder": {
+                  "steps": 15,
+                  "uncachedInputTokens": 55383,
+                  "cacheReadTokens": 223872,
+                  "outputTokens": 13070,
+                  "totalTokens": 292325,
+                  "costUsd": 0.01431202
+                },
+                "rtl-workhorse": {
+                  "steps": 5,
+                  "uncachedInputTokens": 33813,
+                  "cacheReadTokens": 52736,
+                  "outputTokens": 5791,
+                  "totalTokens": 92340,
+                  "costUsd": 0.00680416
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 35,
+                  "uncachedInputTokens": 150461,
+                  "cacheReadTokens": 458624,
+                  "outputTokens": 23781,
+                  "totalTokens": 632866,
+                  "costUsd": 0.03152284
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 9,
+              "disabledDecisions": 0,
+              "externalCalls": 6,
+              "fastPathCalls": 3,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 3385,
+              "billedCostUsd": 0.00014211,
+              "estimatedLiquidInputTokens": 3385,
+              "estimatedLiquidCostUsd": 0.00014211
+            },
+            "totalBilledCostUsd": 0.03166495,
+            "totalWithProjectedLiquidUsd": 0.03166495
+          }
+        },
+        {
+          "id": "t2_sync_fifo",
+          "name": "Synchronous Parameterized FIFO (native_sv)",
+          "profile": "native_sv",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 298.71,
+          "status": "completed",
+          "humanInterventions": 0,
+          "subfunctionsCount": 1,
+          "allYosysVerified": true,
+          "allSimVerified": true,
+          "externalOracleOk": true,
+          "externalOracleReason": "EXT_ORACLE_PASS",
+          "trace": {
+            "totalToolCalls": 31,
+            "runCodeCalls": 11,
+            "globCalls": 0,
+            "quartusRuns": 0,
+            "yosysEquivRuns": 0
+          },
+          "cost": {
+            "llm": {
+              "steps": 18,
+              "parentSteps": 7,
+              "subagentSteps": 11,
+              "uncachedInputTokens": 89772,
+              "cacheReadTokens": 175616,
+              "cacheWriteTokens": 0,
+              "outputTokens": 14948,
+              "totalTokens": 280336,
+              "costUsd": 0.01820736,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 7,
+                  "uncachedInputTokens": 43274,
+                  "cacheReadTokens": 58112,
+                  "outputTokens": 2133,
+                  "totalTokens": 103519,
+                  "costUsd": 0.00597502
+                },
+                "spec-architect": {
+                  "steps": 2,
+                  "uncachedInputTokens": 8511,
+                  "cacheReadTokens": 17152,
+                  "outputTokens": 1374,
+                  "totalTokens": 27037,
+                  "costUsd": 0.00170962
+                },
+                "python-golden-coder": {
+                  "steps": 5,
+                  "uncachedInputTokens": 18928,
+                  "cacheReadTokens": 55808,
+                  "outputTokens": 7013,
+                  "totalTokens": 81749,
+                  "costUsd": 0.00595738
+                },
+                "rtl-workhorse": {
+                  "steps": 4,
+                  "uncachedInputTokens": 19059,
+                  "cacheReadTokens": 44544,
+                  "outputTokens": 4428,
+                  "totalTokens": 68031,
+                  "costUsd": 0.00456534
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 18,
+                  "uncachedInputTokens": 89772,
+                  "cacheReadTokens": 175616,
+                  "outputTokens": 14948,
+                  "totalTokens": 280336,
+                  "costUsd": 0.01820736
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 4,
+              "disabledDecisions": 0,
+              "externalCalls": 1,
+              "fastPathCalls": 3,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 656,
+              "billedCostUsd": 0.00002755,
+              "estimatedLiquidInputTokens": 656,
+              "estimatedLiquidCostUsd": 0.00002755
+            },
+            "totalBilledCostUsd": 0.01823491,
+            "totalWithProjectedLiquidUsd": 0.01823491
+          }
+        }
+      ],
+      "deltaVsBaselinePct": -23.33
+    }
+  ]
+}

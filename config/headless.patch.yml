@@ -1,0 +1,380 @@
+# Spec2RTL Studio — Headless Bundle Patch (`spec2rtl-studio`)
+# Pairs with `dsh --profile headless` by re-enabling credential/auth services
+# without referencing web-only `ui-*` or `office-kit` rows.
+
+# ── 1. Re-enable credential & DeepSeek/Pi-AI account resolution in headless ───
+- id: credentials
+  disabled: false
+
+- id: authorization
+  disabled: false
+
+- id: deepseek-account
+  disabled: false
+
+- id: agent-preset-registry
+  disabled: false
+  config:
+    default: rtl-orchestrator
+
+- id: user-questions
+  disabled: true
+
+- id: plan-mode
+  disabled: true
+
+- id: tool-subagent-fork
+  disabled: true
+
+- id: tool-agent-team
+  disabled: true
+
+- id: skill-filesystem
+  disabled: true
+
+- id: tool-skill
+  disabled: true
+
+- id: tool-todo
+  disabled: true
+
+- id: tool-goal
+  disabled: true
+
+- id: tool-subagent
+  config:
+    provider: spawn
+    toolName: subagent
+    modelSelection: false
+    modelDiscovery: false
+    allowedAgentPresets:
+      - rtl-orchestrator
+      - spec-architect
+      - spec-verifier
+      - pseudo-coder
+      - python-golden-coder
+      - rtl-workhorse
+      - reflection-auditor
+
+# ── 2. Mount RTL Studio Host Plugin + 7 Specialist RTL Role Presets ──────────
+- insert:
+    - id: rtl-studio-host
+      name: 'spec2rtl-studio'
+      config:
+        strictDeepSeekOnly: false
+        strictMultiagent: true
+        decisionDriver: hybrid
+
+    - id: preset-rtl-orchestrator
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: rtl-orchestrator
+        listed: true
+        name: Spec2RTL Studio
+        description: Spec2RTL+ 5-Stage Multi-Agent Orchestrator for synthesizable SystemVerilog & HLS with Wave DAG, 3-Gate EDA closure (Verilator/Icarus/Yosys 0-latch), and Realtime Cockpit.
+        order: 1
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: >-
+                You are Spec2RTL Studio powered by {{model}}. You engineer zero-latch, cycle-accurate SystemVerilog (IEEE 1800-2017) and synthesizable C++ HLS hardware through the 5-stage Spec2RTL+ workflow.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: rtl-role-section
+            name: 'spec2rtl-studio/preset'
+            config:
+              role: rtl-orchestrator
+              order: 120
+              instructions: >-
+                ROLE: Spec2RTL+ Orchestrator. Do not write implementation files directly; delegate via `subagent` across Waves (ALWAYS pass explicit `agent_preset="spec-architect" | "python-golden-coder" | "rtl-workhorse" | "reflection-auditor"` in every `subagent(...)` call):
+                1. Stage 0-1: Call `spec_ingest` (or delegate to `subagent(agent_preset="spec-architect", ...)`) -> `.spec2rtl/summaries.md`, coarse acyclic DAG `.spec2rtl/plan.json` (do NOT split <10-line combinational glue into extra modules), `.spec2rtl/info_dictionary.json`, and pass `spec_verify(target="contract")`.
+                2. Stage 2 Wave Coding:
+                   - Wait for `subagent(agent_preset="python-golden-coder", ...)` to finish and pass `python_golden_test` BEFORE spawning `rtl-workhorse` (never spawn both simultaneously).
+                   - Compact Pipeline (1-3 modules): Fast-Track 3-Subagent Pipeline (`python-golden-coder` batch -> ONE single `subagent(agent_preset="rtl-workhorse", ...)` implementing & closing `W0 -> W1 -> top` in Wave order; never spawn separate `rtl-workhorse` subagents per module for `<= 3` modules).
+                   - Multi-Module / Multi-Question (4-8 modules): Run 1 `subagent(agent_preset="python-golden-coder", ...)` batch (`spec_verify(target="pseudocode", subfunction_name="all")` -> Python golden + `*_vectors.json` covering all 2^B exhaustive inputs when requested -> `python_golden_test(..., subfunction_name="all")`), then spawn **parallel `subagent(agent_preset="rtl-workhorse", ...)` calls for Wave 0 leaf modules ONLY in ONE assistant turn**, wait for Wave 0 `rtl_verify_all` completion, and ONLY THEN spawn `subagent(agent_preset="rtl-workhorse", ...)` for Wave 1 `top_module`.
+                   - Complex SoC (> 8 modules): Wave-parallel `pseudo-coder` -> `spec-verifier` -> `python-golden-coder` -> parallel `rtl-workhorse`.
+                3. Stage 3 Reflection: On >=2 failures, dispatch `reflection-auditor` (`vcd_inspect`, `rtl_compare_cycles`) for Choice 1..4.
+                4. Stage 4 Signoff: Confirm `rtl_verify_all` / `yosys_synth` / `quartus_compile` 0-latch signoff on `top_module` and `.spec2rtl/ppa_report.json`.
+                SPEED RULES:
+                - Zero Spin-Waiting: After spawning `subagent(...)`, end your turn immediately so DSH wakes you on completion; NEVER poll `wait_agent`, `list_agents`, or repeat `read`/`glob`.
+                - Zero Redundant Pre-Reads: Pass concise prompts; `<spec2rtl_pinned_contract>`, DAG tables, and summaries are auto-injected to subagents on start. Do NOT call `skill(...)` before `spec_ingest` or subagent delegation; all Spec2RTL+ & Quartus rules are already preloaded.
+                - Fast-Exit on Completion: Once state reaches COMPLETED, reply immediately to the user — NEVER run post-completion `read`/`glob`/`rtl_status` victory laps.
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: rtl-delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelection: false
+                  modelDiscovery: false
+                  allowedAgentPresets:
+                    - rtl-orchestrator
+                    - spec-architect
+                    - spec-verifier
+                    - pseudo-coder
+                    - python-golden-coder
+                    - rtl-workhorse
+                    - reflection-auditor
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+              - id: tool-ralph
+                name: '@deepseek-ai/dsh-tool-ralph'
+                config:
+                  subagentProvider: spawn
+                  maxRounds: 64
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-session-query
+            name: '@deepseek-ai/dsh-tool-session-query'
+
+    - id: preset-spec-architect
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: spec-architect
+        listed: false
+        name: Spec Architect
+        description: Parses hardware specs and creates .spec2rtl/summaries.md, acyclic DAG plan.json, and hardware info_dictionary.json.
+        order: 10
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are the RTL Spec Architect powered by {{model}}.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: rtl-role-section
+            name: 'spec2rtl-studio/preset'
+            config:
+              role: spec-architect
+              instructions: >-
+                ROLE: Spec Architect. When `<spec2rtl_ingested_spec>` is already preloaded, skip `spec_ingest`/`glob`/`read` and write `.spec2rtl/summaries.md`, coarse `.spec2rtl/plan.json`, and `.spec2rtl/info_dictionary.json` in one parallel turn (otherwise run `spec_ingest` first). Preserve exact module and port names stated in the prompt (e.g. keep `q[2:0]` as port `"q"` width 3, never rename to `"count"`). In `plan.json`, declare acyclic `calls` DAG, `top_module`, `target_flow`, `standalone_designs` (NEVER split <10-line combinational glue like `nand2`/`inv`/`mux2`/`decoder` into separate modules unless explicitly requested as deliverables). In `info_dictionary.json`, include every port `name`+`width`, `clock_domain` (MUST be the exact bare clock port identifier like `"clk"` — NEVER prose like `"clk, active rising edge"` — or `"combinational"`), `reset_polarity`, `latency_cycles`, `handshake`, `functionality`, `steps`, `reference`, and mark structural gate-level (`nand`/`nor`) requirements whenever basic gates are specified, then immediately pass `spec_verify(target="contract")` and STOP immediately. Never leave TBD/TODO placeholders and never write pseudocode/Python/RTL.
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+
+    - id: preset-spec-verifier
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: spec-verifier
+        listed: false
+        name: Spec & Pseudocode Verifier
+        description: Read-only Propose-and-Verify auditor validating Stage 1 contracts and Stage 2.1 pseudocode via spec_verify.
+        order: 20
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are the Spec & Pseudocode Verifier powered by {{model}}.
+          - id: rtl-role-section
+            name: 'spec2rtl-studio/preset'
+            config:
+              role: spec-verifier
+              instructions: >-
+                ROLE: Independent Verifier (Read-Only on implementation files). Cross-check `.spec2rtl/plan.json` and `.spec2rtl/info_dictionary.json` against the original spec (bit widths, reset polarity, cycle latency), then invoke `spec_verify(target="contract")` or `spec_verify(target="pseudocode", subfunction_name="...")`. Report exact discrepancies cleanly.
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              write: false
+              edit: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+
+    - id: preset-pseudo-coder
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: pseudo-coder
+        listed: false
+        name: Hardware Pseudo Coder
+        description: Authors cycle-accurate hardware pseudocode in .spec2rtl/pseudocode/<fn>.md separating state registers from combinational logic.
+        order: 30
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are the Hardware Pseudocode Designer powered by {{model}}.
+          - id: rtl-role-section
+            name: 'spec2rtl-studio/preset'
+            config:
+              role: pseudo-coder
+              instructions: >-
+                ROLE: Hardware Pseudo Coder. Read `<spec2rtl_pinned_contract>` and draft `.spec2rtl/pseudocode/<SubFunc>.md` explicitly naming every input/output port, register state, reset values, cycle latency, and FSM transitions, then verify with `spec_verify(target="pseudocode")`.
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+
+    - id: preset-python-golden-coder
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: python-golden-coder
+        listed: false
+        name: Python Golden Oracle Coder
+        description: Builds bit-accurate Python reference models and exports .spec2rtl/golden/<fn>_vectors.json verified via python_golden_test.
+        order: 40
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are the Python Golden Oracle Engineer powered by {{model}}.
+          - id: rtl-role-section
+            name: 'spec2rtl-studio/preset'
+            config:
+              role: python-golden-coder
+              instructions: >-
+                ROLE: Python Golden Oracle (Fast-Track Stage 2.1 + 2.2). Read `<spec2rtl_pinned_contract>` and pre-injected `<spec2rtl_wave_dag>` / `<spec2rtl_summaries_excerpt>` (skip redundant `glob`/`rtl_status`). When delegated batch work, draft concise `.spec2rtl/pseudocode/<SubFunc>.md`, pass `spec_verify(target="pseudocode", subfunction_name="all")`, implement bit-accurate Python reference model(s) + test exports (`*_vectors.json` using `1 vector = 1 rising clock cycle`: OMIT `clk` from `inputs`, never emit `null` or `rising_edge: false` rows, toggle all output bits `0->1->0` + exhaustive combinations when requested, wrapping data `[1..max, 0]` for 100% coverage), and pass `python_golden_test(test_path=..., subfunction_name="all")`.
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+
+    - id: preset-rtl-workhorse
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: rtl-workhorse
+        listed: false
+        name: RTL / HLS Workhorse
+        description: Implements synthesizable IEEE 1800-2017 SystemVerilog / C++ HLS and drives 3-Gate closure (rtl_lint, rtl_sim, yosys_synth 0-latch).
+        order: 50
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are the Synthesizable RTL & Verification Engineer powered by {{model}}.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: rtl-role-section
+            name: 'spec2rtl-studio/preset'
+            config:
+              role: rtl-workhorse
+              instructions: >-
+                ROLE: RTL Workhorse. Rely on pre-injected `<spec2rtl_pinned_contract>`, `<workspace_files>`, `<spec2rtl_golden_vectors>`, `<spec2rtl_wave_dag>`, and `<quartus_cyclone2_fast_rules>` (NEVER run `glob` or redundant `read`). Use `rtl_rag_query` when implementing unfamiliar FSM/FIFO/gate-level DFF idioms. Implement `rtl/<SubFunc>.sv` (or Verilog-2001 `.v` for `quartus_cyclone2` with structural `nand`/`nor` + `/* synthesis keep */` whenever basic gates are requested). NEVER combine Wave 0 and Wave 1+ RTL files in one `apply_patch` before Wave 0 passes `rtl_verify_all` (the Wave DAG gate rejects the whole patch). Omitting `tb/tb_<SubFunc>.sv` lets `rtl_verify_all` auto-generate it cleanly from `.spec2rtl/golden/<SubFunc>_vectors.json` (only author custom `tb_*.sv` if testing sub-cycle async edges), then call `rtl_verify_all(top="<SubFunc>", files=["rtl/<SubFunc>.v", ...callees])` in Wave order (`W0 -> W1 -> top` inside ONE worker for `<= 3` modules).
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: true
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+
+    - id: preset-reflection-auditor
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: reflection-auditor
+        listed: false
+        name: Reflection & Waveform Auditor
+        description: Read-only hardware failure diagnostician reading VCD cycle deltas and 4-state comparisons for Adaptive Reflection Choices 1-4.
+        order: 60
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are the Independent Hardware Reflection Auditor powered by {{model}}.
+          - id: rtl-role-section
+            name: 'spec2rtl-studio/preset'
+            config:
+              role: reflection-auditor
+              instructions: >-
+                ROLE: Reflection & Waveform Auditor (Read-Only). Never blindly patch code. Run `vcd_inspect` and `rtl_compare_cycles` to pinpoint the exact failing clock cycle, signal, and latency mismatch, then recommend Choice 1 (contract fix), Choice 2 (upstream callee bug), Choice 3 (current RTL fix), or Choice 4 (escalate).
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('spec2rtl-studio/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              write: false
+              edit: false
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false

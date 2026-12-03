@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Syntax check all JavaScript / ESM modules
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            function walk(dir, out = []) {
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                if (ent.name === ".git" || ent.name === "node_modules" || ent.name === ".runtime") continue;
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) walk(full, out);
+                else if (/\.(mjs|js)$/.test(ent.name)) out.push(full);
+              }
+              return out;
+            }
+            const files = walk(process.cwd());
+            for (const f of files) {
+              execFileSync(process.execPath, ["--check", f], { stdio: "inherit" });
+            }
+            console.log(`Syntax check OK: ${files.length} files`);
+          '
+
+      - name: Verify package manifest, config patches, and standalone invariants
+        run: |
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import fs from "node:fs";
+            import path from "node:path";
+
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            assert.equal(pkg.name, "spec2rtl-studio");
+            assert.equal(pkg.dsh?.bundle?.patch, "./config/studio.patch.yml");
+            assert.equal(pkg.exports?.["./client"], "./src/client/client.js");
+
+            const clientSrc = fs.readFileSync("src/client/client.js", "utf8");
+            assert.match(clientSrc, /id:\s*[\x27"]spec2rtl-studio[\x27"]/);
+
+            for (const p of ["config/studio.patch.yml", "config/headless.patch.yml", "config/strict-lockin.patch.yml"]) {
+              const txt = fs.readFileSync(p, "utf8");
+              assert.doesNotMatch(txt, /@deepseek-ai\/dsh-rtl-studio/, `${p} contains legacy package name`);
+            }
+            assert.ok(fs.existsSync("patches/runtime-ui-no-workspace.patch"), "runtime patch missing");
+            console.log("Manifest and patch invariants OK");
+          '
+
+      - name: Verify standalone core modules and benchmark list
+        run: |
+          node scripts/run-benchmark.mjs --list
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { COMPUTE_TIERS, decideComputeAllocation, resolveConcreteModelSelection } from "./src/core/decision-router.mjs";
+            import { calculateStepCost } from "./src/core/cost-tracker.mjs";
+
+            assert.equal(COMPUTE_TIERS.length, 4);
+            const tier = decideComputeAllocation({ role: "rtl-orchestrator", failureStreak: 0 });
+            assert.equal(tier.tier, "economy_low");
+
+            const resolved = resolveConcreteModelSelection({
+              tier: "economy_low",
+              baseSelection: { provider: "llm-pi-ai", model: "cx/gpt-6-luna(xhigh)" },
+              availableModels: ["cx/gpt-6-luna(low)", "cx/gpt-6-luna(medium)", "cx/gpt-6-luna(high)", "cx/gpt-6-luna(xhigh)"],
+            });
+            assert.equal(resolved.model, "cx/gpt-6-luna(low)");
+
+            const cost = calculateStepCost({ model: "cx/gpt-6-luna(low)", inputTokens: 10000, cacheReadTokens: 0, outputTokens: 1000 });
+            assert.ok(cost.totalUsd > 0);
+            console.log("Core Control Plane & Cost Tracker smoke tests OK");
+          '

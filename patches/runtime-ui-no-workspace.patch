@@ -1,0 +1,649 @@
+diff --git a/packages/client/ui-conversation/src/client/contract/slots.ts b/packages/client/ui-conversation/src/client/contract/slots.ts
+index 3711f03613..7d49ed2b01 100644
+--- a/packages/client/ui-conversation/src/client/contract/slots.ts
++++ b/packages/client/ui-conversation/src/client/contract/slots.ts
+@@ -799,6 +799,8 @@ export interface EmptyWorkspaceOwnerProps {
+   anchorRef?: RefObject<HTMLElement | null>
+   /** Currently selected Workspace, when available. */
+   selectedId?: WorkspaceId | undefined
++  /** Offer the workspace-less ("Not work in workspace") mode in the Hero picker. */
++  readonly allowNoWorkspace?: boolean
+   onPick: (workspaceId: WorkspaceId) => void
+   onClose: () => void
+ }
+diff --git a/packages/client/ui-conversation/src/client/locales.ts b/packages/client/ui-conversation/src/client/locales.ts
+index fa5d0f24c8..8994f9cddc 100644
+--- a/packages/client/ui-conversation/src/client/locales.ts
++++ b/packages/client/ui-conversation/src/client/locales.ts
+@@ -80,6 +80,7 @@ export const zh = {
+   'hero.headline': '探索未至之境',
+   'hero.preview': '预览版',
+   'hero.chooseWorkspace': '选择工作区',
++  'hero.noWorkspace': '不在工作区中工作',
+   'header.more': '更多操作',
+   'session.hierarchy': '会话层级',
+   'session.moreViews': '更多会话视图',
+@@ -490,6 +491,7 @@ export const en = {
+   'hero.headline': 'Into the Unknown',
+   'hero.preview': 'Preview',
+   'hero.chooseWorkspace': 'Choose workspace',
++  'hero.noWorkspace': 'Not work in workspace',
+   'header.more': 'More actions',
+   'session.hierarchy': 'Session hierarchy',
+   'session.moreViews': 'More conversation views',
+@@ -899,6 +901,7 @@ export const ja = {
+   'hero.headline': '未知への挑戦',
+   'hero.preview': 'プレビュー',
+   'hero.chooseWorkspace': 'ワークスペースを選択',
++  'hero.noWorkspace': 'ワークスペースを使用しない',
+   'header.more': 'その他の操作',
+   'session.hierarchy': 'セッション階層',
+   'session.moreViews': 'その他の会話ビュー',
+@@ -1306,6 +1309,7 @@ export const es = {
+   'hero.headline': 'Hacia lo desconocido',
+   'hero.preview': 'Vista previa',
+   'hero.chooseWorkspace': 'Elige espacio de trabajo',
++  'hero.noWorkspace': 'Trabajar sin espacio de trabajo',
+   'header.more': 'Más acciones',
+   'session.hierarchy': 'Jerarquía de sesiones',
+   'session.moreViews': 'Más vistas de conversación',
+@@ -1715,6 +1719,7 @@ export const fr = {
+   'hero.headline': "Dans l'inconnu",
+   'hero.preview': 'Aperçu',
+   'hero.chooseWorkspace': 'Choisir un espace de travail',
++  'hero.noWorkspace': 'Travailler sans espace de travail',
+   'header.more': 'Autres actions',
+   'session.hierarchy': 'Hiérarchie des sessions',
+   'session.moreViews': 'Plus de vues de conversations',
+@@ -2124,6 +2129,7 @@ export const de = {
+   'hero.headline': 'Ins Unbekannte',
+   'hero.preview': 'Vorschau',
+   'hero.chooseWorkspace': 'Wählen Sie einen Arbeitsbereich',
++  'hero.noWorkspace': 'Ohne Arbeitsbereich arbeiten',
+   'header.more': 'Weitere Aktionen',
+   'session.hierarchy': 'Sitzungshierarchie',
+   'session.moreViews': 'Weitere Konversationsansichten',
+@@ -2533,6 +2539,7 @@ export const ru = {
+   'hero.headline': 'В неизвестность',
+   'hero.preview': 'Предварительный просмотр',
+   'hero.chooseWorkspace': 'Выберите рабочее пространство',
++  'hero.noWorkspace': 'Работать без рабочего пространства',
+   'header.more': 'Другие действия',
+   'session.hierarchy': 'Иерархия сеансов',
+   'session.moreViews': 'Больше просмотров беседы',
+@@ -2942,6 +2949,7 @@ export const pt = {
+   'hero.headline': 'Para o desconhecido',
+   'hero.preview': 'Visualização',
+   'hero.chooseWorkspace': 'Escolha o espaço de trabalho',
++  'hero.noWorkspace': 'Trabalhar sem espaço de trabalho',
+   'header.more': 'Mais ações',
+   'session.hierarchy': 'Hierarquia de sessão',
+   'session.moreViews': 'Mais visualizações de conversas',
+diff --git a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
+index d0cde177fd..2edfaf67e6 100644
+--- a/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
++++ b/packages/client/ui-conversation/src/client/skeleton/ConversationContent.tsx
+@@ -6,6 +6,12 @@ import type { ConversationContentProps, ConversationViewsProps, InputZone } from
+ import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
+ import css from './ConversationRoot.module.css'
+ 
++const NO_WORKSPACE_ID = '::no-workspace' as WorkspaceId
++
++function isNoWorkspacePath(cwd: string | undefined): boolean {
++  return cwd !== undefined && /[\\/]\.dsh[\\/]no-workspace(?:[\\/]|$)/i.test(cwd)
++}
++
+ function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
+   return renderSlot('conversation.session', {})
+ }
+@@ -85,16 +91,23 @@ export function ConversationContent(props: ConversationContentProps) {
+   const pendingWorkspace = workspaces.items.find(
+     workspace => workspace.workspaceId === pendingWorkspaceId,
+   )
++  const landedNoWorkspace = sessionId !== undefined && sessionWorkspace === undefined && isNoWorkspacePath(cwd)
++  const isNoWorkspace = pendingWorkspaceId === NO_WORKSPACE_ID
++    || (pendingWorkspaceId === undefined && landedNoWorkspace)
+ 
+   // Clear the pending pick once the session lands in it, or when the picked
+   // workspace disappears from a ready list (deleted from the sidebar).
+   useEffect(() => {
+     if (pendingWorkspaceId === undefined) return
++    if (pendingWorkspaceId === NO_WORKSPACE_ID) {
++      if (landedNoWorkspace) setPendingWorkspaceId(undefined)
++      return
++    }
+     if (sessionWorkspace?.workspaceId === pendingWorkspaceId
+       || (workspaces.phase === 'ready' && pendingWorkspace === undefined)) {
+       setPendingWorkspaceId(undefined)
+     }
+-  }, [pendingWorkspaceId, sessionWorkspace?.workspaceId, workspaces.phase, pendingWorkspace])
++  }, [pendingWorkspaceId, landedNoWorkspace, sessionWorkspace?.workspaceId, workspaces.phase, pendingWorkspace])
+ 
+   const zone: InputZone | undefined =
+     session === undefined || inputState === undefined ? undefined : { session, input: inputState }
+@@ -116,15 +129,18 @@ export function ConversationContent(props: ConversationContentProps) {
+         ?? (workspaces.phase === 'ready' || cwd === undefined || cwd === ''
+           ? undefined
+           : workspaceLabel(cwd)))
+-  const chipTitle = storedChipTitle === undefined
+-    ? undefined
+-    : workspaceDisplayTitle(storedChipTitle, t('workspace.defaultName'))
++  const chipTitle = isNoWorkspace
++    ? t('hero.noWorkspace')
++    : storedChipTitle === undefined
++      ? undefined
++      : workspaceDisplayTitle(storedChipTitle, t('workspace.defaultName'))
+ 
+   const heroWorkspaceRow = (
+     <div className={css.heroWorkspaceRow}>
+       <WorkspaceChip
+         buttonRef={pickerAnchor}
+         label={chipTitle}
++        noWorkspace={isNoWorkspace}
+         menuOpen={pickerOpen}
+         onClick={() => { setPickerOpen(open => !open) }}
+         t={t}
+@@ -132,7 +148,8 @@ export function ConversationContent(props: ConversationContentProps) {
+       {renderSlot('conversation.hero.workspace', {
+         open: pickerOpen,
+         anchorRef: pickerAnchor,
+-        selectedId: pendingWorkspaceId ?? sessionWorkspace?.workspaceId,
++        selectedId: isNoWorkspace ? NO_WORKSPACE_ID : (pendingWorkspaceId ?? sessionWorkspace?.workspaceId),
++        allowNoWorkspace: props.variant === 'main',
+         onPick: (workspaceId) => {
+           setPickerOpen(false)
+           setPendingWorkspaceId(workspaceId)
+diff --git a/packages/client/ui-conversation/src/client/skeleton/EmptyHero.tsx b/packages/client/ui-conversation/src/client/skeleton/EmptyHero.tsx
+index 87ea127332..f075d5a73b 100644
+--- a/packages/client/ui-conversation/src/client/skeleton/EmptyHero.tsx
++++ b/packages/client/ui-conversation/src/client/skeleton/EmptyHero.tsx
+@@ -4,7 +4,7 @@
+ import { useState } from 'react'
+ import type { ReactNode, Ref } from 'react'
+ import {
+-  FISH_LOGO_PATH, FISH_LOGO_VIEWBOX, IconChevronDownOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
++  FISH_LOGO_PATH, FISH_LOGO_VIEWBOX, IconChevronDownOutlineRegular, IconEyeOffOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular,
+ } from '@deepseek-ai/dsh-client-ui-primitives/client'
+ import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
+ import type { ConversationContentProps } from '../contract/slots.ts'
+@@ -35,9 +35,10 @@ export function workspaceLabel(cwd: string): string {
+  * @param props.onClick - menu toggle.
+  * @returns the chip button element.
+  */
+-export function WorkspaceChip({ buttonRef, label, menuOpen = false, onClick, t }: {
++export function WorkspaceChip({ buttonRef, label, noWorkspace = false, menuOpen = false, onClick, t }: {
+   buttonRef?: Ref<HTMLButtonElement>
+   label?: string | undefined
++  noWorkspace?: boolean
+   menuOpen?: boolean
+   onClick?: () => void
+   t: HeroTranslate
+@@ -54,7 +55,9 @@ export function WorkspaceChip({ buttonRef, label, menuOpen = false, onClick, t }
+     >
+       {label === undefined
+         ? <IconFolderCloseRegular className={css.folder} size={16} />
+-        : <IconFolderOpenRegular className={css.folder} size={16} />}
++        : noWorkspace
++          ? <IconEyeOffOutlineRegular className={css.folder} size={16} />
++          : <IconFolderOpenRegular className={css.folder} size={16} />}
+       <span className={css.workspaceLabel}>{label ?? t('hero.chooseWorkspace')}</span>
+       <IconChevronDownOutlineRegular className={css.chevron} size={12} />
+     </button>
+diff --git a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
+index 4f2bb72f2b..cd301cf357 100644
+--- a/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
++++ b/packages/client/ui-workspace/src/client/WorkspacePicker.tsx
+@@ -12,7 +12,7 @@
+ import type { ReactElement, ReactNode, RefObject } from 'react'
+ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+ import {
+-  Button, IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Modal, type MenuEntry,
++  Button, IconEyeOffOutlineRegular, IconFolderCloseRegular, IconPlusOutlineRegular, Menu, Modal, type MenuEntry,
+ } from '@deepseek-ai/dsh-client-ui-primitives/client'
+ import type {
+   WorkspaceId, WorkspaceSnapshot, WorkspaceView,
+@@ -25,6 +25,7 @@ import { distinguishingPathSuffixes } from './path-suffix.ts'
+ import css from './WorkspacePicker.module.css'
+ 
+ const ADD_WORKSPACE = '::add-workspace'
++export const NO_WORKSPACE = '::no-workspace'
+ const VISIBLE_WORKSPACE_ROWS = 6
+ 
+ /** Core flow props: the owner supplies popover control and pick semantics. */
+@@ -51,6 +52,8 @@ export interface WorkspacePickFlowProps {
+   onBusyChange?: (busy: boolean) => void
+   /** Only offer the add action, hide existing workspaces. */
+   addOnly?: boolean
++  /** Offer the workspace-less ("Not work in workspace") mode in the picker menu. */
++  allowNoWorkspace?: boolean | undefined
+   /** Menu opening direction relative to the anchor. */
+   side?: 'bottom' | 'top' | 'right'
+   /** Currently active workspace (trailing check in the picker list). */
+@@ -73,6 +76,7 @@ export function WorkspacePickFlow({
+   onPick,
+   onClose,
+   addOnly = false,
++  allowNoWorkspace = false,
+   onBusyChange,
+   side = 'bottom',
+   selectedId,
+@@ -111,6 +115,10 @@ export function WorkspacePickFlow({
+   const addEntries: MenuEntry[] = flowAvailable
+     ? [{ id: ADD_WORKSPACE, label: t('menu.addWorkspace'), icon: <IconPlusOutlineRegular size={16} />, disabled: flowBusy }]
+     : []
++  const noWorkspaceEntries: MenuEntry[] = allowNoWorkspace && !addOnly
++    ? [{ id: NO_WORKSPACE, label: t('menu.noWorkspace'), icon: <IconEyeOffOutlineRegular size={16} />, disabled: flowBusy }]
++    : []
++  const footerEntries: MenuEntry[] = [...noWorkspaceEntries, ...addEntries]
+   // With workspaces listed, the add action pins below the scroll region
+   // (divider + always visible); otherwise it IS the menu.
+   const pinAdd = !addOnly && workspaces.length > 0
+@@ -148,11 +156,11 @@ export function WorkspacePickFlow({
+       icon: <IconFolderCloseRegular size={16} />,
+       disabled: flowBusy,
+     }))
+-    : addEntries
++    : footerEntries
+   // Nothing listed and nothing to add with (a composition that mounts this
+   // package without any directory-picker): an empty popover would claim a
+   // choice that does not exist, so the anchor gesture shows nothing at all.
+-  const menuIsEmpty = !pinAdd && addEntries.length === 0
++  const menuIsEmpty = !pinAdd && footerEntries.length === 0
+ 
+   const closeModal = (): void => {
+     setErrorOpen(false)
+@@ -186,7 +194,7 @@ export function WorkspacePickFlow({
+   // loading status instead of jumping into a flow the arriving list would have
+   // made unnecessary; the add-only surface lists nothing and never waits.
+   const listSettled = addOnly || workspaceSnapshot.phase === 'ready'
+-  const addIsTheOnlyEntry = !pinAdd && listSettled && addEntries.length === 1
++  const addIsTheOnlyEntry = !pinAdd && !allowNoWorkspace && listSettled && addEntries.length === 1
+   // `flowBusy` gates this exactly as it disables the equivalent menu entry: a
+   // pick still being adopted owns the surface until it settles.
+   useEffect(() => {
+@@ -223,7 +231,7 @@ export function WorkspacePickFlow({
+         open={open && !addIsTheOnlyEntry && !menuIsEmpty}
+         anchor={null}
+         items={items}
+-        {...pinAdd ? { footer: addEntries } : {}}
++        {...pinAdd ? { footer: footerEntries } : {}}
+         search={showSearch ? {
+           label: t('picker.search'),
+           value: query,
+@@ -267,11 +275,14 @@ export function WorkspacePickFlow({
+  */
+ type PickerSurfaceProps = Pick<
+   WorkspacePickFlowProps,
+-  't' | 'open' | 'anchorRef' | 'useWorkspaces' | 'createWorkspace' | 'useDirectoryFlow' | 'selectedId' | 'onPick' | 'onClose'
++  't' | 'open' | 'anchorRef' | 'useWorkspaces' | 'createWorkspace' | 'useDirectoryFlow' | 'selectedId' | 'allowNoWorkspace' | 'onPick' | 'onClose'
+ >
+ 
+ function surfaceFlow(
+-  { t, open, anchorRef, useWorkspaces, createWorkspace, useDirectoryFlow, selectedId, onPick, onClose }: PickerSurfaceProps,
++  {
++    t, open, anchorRef, useWorkspaces, createWorkspace,
++    useDirectoryFlow, selectedId, allowNoWorkspace, onPick, onClose,
++  }: PickerSurfaceProps,
+   renderDirectoryFlow: WorkspacePickFlowProps['renderDirectoryFlow'],
+ ): ReactElement {
+   return (
+@@ -284,6 +295,7 @@ function surfaceFlow(
+       useDirectoryFlow={useDirectoryFlow}
+       renderDirectoryFlow={renderDirectoryFlow}
+       selectedId={selectedId}
++      allowNoWorkspace={allowNoWorkspace}
+       onPick={onPick}
+       onClose={onClose}
+     />
+diff --git a/packages/client/ui-workspace/src/client/index.ts b/packages/client/ui-workspace/src/client/index.ts
+index 090b9bf13f..00e015f3a7 100644
+--- a/packages/client/ui-workspace/src/client/index.ts
++++ b/packages/client/ui-workspace/src/client/index.ts
+@@ -64,7 +64,7 @@ import { registerToasts } from './toast/register.ts'
+ import { WorkspacePicker, WorkspacePickerFactory } from './WorkspacePicker.tsx'
+ import { en, ja, es, fr, de, ru, pt, zh, type WorkspaceKey } from './locales.ts'
+ 
+-export type { StartSessionOptions, UiWorkspace } from './navigation.ts'
++export { isNoWorkspacePath, NO_WORKSPACE_ID, type StartSessionOptions, type UiWorkspace } from './navigation.ts'
+ export type {
+   DirectoryFlowOwnerProps, DirectoryFlowSlotName, DirectoryPickingHooks, DirectoryPickingInjected,
+   MenuOpenState, RowToast, SessionDragType, SessionRenameTarget, SessionRowOwnerProps, UseMenuOpenState, WorkspaceBrowserInjected,
+diff --git a/packages/client/ui-workspace/src/client/locales.ts b/packages/client/ui-workspace/src/client/locales.ts
+index 2316ef503b..5cf4638ee2 100644
+--- a/packages/client/ui-workspace/src/client/locales.ts
++++ b/packages/client/ui-workspace/src/client/locales.ts
+@@ -51,6 +51,7 @@ export const zh = {
+   'search.noMatches': '无匹配会话',
+   'search.hasMore': '仅显示前 {n} 条结果，请缩小搜索范围。',
+   'menu.addWorkspace': '添加工作区…',
++  'menu.noWorkspace': '不在工作区中工作',
+   'picker.loading': '正在加载工作区…',
+   'picker.search': '搜索工作区',
+   'picker.noResults': '未找到匹配的工作区',
+@@ -188,6 +189,7 @@ export const en = {
+   'search.noMatches': 'No matching sessions',
+   'search.hasMore': 'Showing the first {n} results. Narrow your search.',
+   'menu.addWorkspace': 'Add workspace…',
++  'menu.noWorkspace': 'Not work in workspace',
+   'picker.loading': 'Loading workspaces…',
+   'picker.search': 'Search workspaces',
+   'picker.noResults': 'No matching workspaces',
+@@ -322,6 +324,7 @@ export const ja = {
+   'search.noMatches': '一致するセッションはありません',
+   'search.hasMore': '最初の{n}件の結果を表示しています。検索を絞り込んでください。',
+   'menu.addWorkspace': 'ワークスペースを追加…',
++  'menu.noWorkspace': 'ワークスペースを使用しない',
+   'picker.loading': 'ワークスペースを読み込み中…',
+   'picker.search': 'ワークスペースを検索',
+   'picker.noResults': '一致するワークスペースがありません',
+@@ -456,6 +459,7 @@ export const es = {
+   'search.noMatches': 'No hay sesiones coincidentes',
+   'search.hasMore': 'Mostrando los primeros resultados de {n}. Limita tu búsqueda.',
+   'menu.addWorkspace': 'Agregar espacio de trabajo…',
++  'menu.noWorkspace': 'Trabajar sin espacio de trabajo',
+   'picker.loading': 'Cargando espacios de trabajo…',
+   'picker.search': 'Buscar espacios de trabajo',
+   'picker.noResults': 'No se encontraron espacios de trabajo',
+@@ -590,6 +594,7 @@ export const fr = {
+   'search.noMatches': 'Aucune session correspondante',
+   'search.hasMore': 'Affichage des premiers résultats {n}. Affinez votre recherche.',
+   'menu.addWorkspace': 'Ajouter un espace de travail…',
++  'menu.noWorkspace': 'Travailler sans espace de travail',
+   'picker.loading': 'Chargement des espaces de travail…',
+   'picker.search': 'Rechercher des espaces de travail',
+   'picker.noResults': 'Aucun espace de travail correspondant',
+@@ -724,6 +729,7 @@ export const de = {
+   'search.noMatches': 'Keine passenden Sitzungen',
+   'search.hasMore': 'Zeigt die ersten {n}-Ergebnisse. Grenzen Sie Ihre Suche ein.',
+   'menu.addWorkspace': 'Arbeitsbereich hinzufügen…',
++  'menu.noWorkspace': 'Ohne Arbeitsbereich arbeiten',
+   'picker.loading': 'Arbeitsbereiche werden geladen…',
+   'picker.search': 'Arbeitsbereiche suchen',
+   'picker.noResults': 'Keine passenden Arbeitsbereiche',
+@@ -858,6 +864,7 @@ export const ru = {
+   'search.noMatches': 'Нет подходящих сеансов',
+   'search.hasMore': 'Показаны первые результаты {n}. Сузьте область поиска.',
+   'menu.addWorkspace': 'Добавить рабочее пространство…',
++  'menu.noWorkspace': 'Работать без рабочего пространства',
+   'picker.loading': 'Загрузка рабочих областей…',
+   'picker.search': 'Поиск рабочих областей',
+   'picker.noResults': 'Подходящие рабочие области не найдены',
+@@ -992,6 +999,7 @@ export const pt = {
+   'search.noMatches': 'Nenhuma sessão correspondente',
+   'search.hasMore': 'Mostrando os primeiros {n} resultados. Restrinja sua pesquisa.',
+   'menu.addWorkspace': 'Adicionar espaço de trabalho…',
++  'menu.noWorkspace': 'Trabalhar sem espaço de trabalho',
+   'picker.loading': 'Carregando áreas de trabalho…',
+   'picker.search': 'Buscar espaços de trabalho',
+   'picker.noResults': 'Nenhum espaço de trabalho correspondente',
+diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
+index 07b558e76c..466e540c9a 100644
+--- a/packages/client/ui-workspace/src/client/navigation.ts
++++ b/packages/client/ui-workspace/src/client/navigation.ts
+@@ -27,6 +27,14 @@ import { pinOrderAccounts, pinOrderSource } from './pin-order.ts'
+ import { RecentSessionViews } from './recent-views.ts'
+ import type { WorkspaceViewStoreActions } from './stores.ts'
+ 
++/** Sentinel WorkspaceId selecting the workspace-less ("Not work in workspace") mode. */
++export const NO_WORKSPACE_ID = '::no-workspace' as WorkspaceId
++
++/** Whether `cwd` belongs to an isolated no-workspace scratch directory. */
++export function isNoWorkspacePath(cwd: string | undefined): boolean {
++  return cwd !== undefined && /[\\/]\.dsh[\\/]no-workspace(?:[\\/]|$)/i.test(cwd)
++}
++
+ interface MainSelection {
+   readonly sessionId?: SessionId
+   readonly subagentAddress?: SubagentAddress
+@@ -225,6 +233,15 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     workspaceId: WorkspaceId,
+     reuse: Pick<StartSessionOptions, 'agentPreset'>,
+   ): Promise<SessionId> {
++    if (workspaceId === NO_WORKSPACE_ID) {
++      const inflight = this.connecting.get(NO_WORKSPACE_ID)
++      if (inflight !== undefined && inflight.agentPreset === reuse.agentPreset) return inflight.attempt
++      const attempt = this.createInNoWorkspace(reuse).finally(() => {
++        if (this.connecting.get(NO_WORKSPACE_ID)?.attempt === attempt) this.connecting.delete(NO_WORKSPACE_ID)
++      })
++      this.connecting.set(NO_WORKSPACE_ID, { agentPreset: reuse.agentPreset, attempt })
++      return attempt
++    }
+     const workspace = this.workspaces.list.getSnapshot().items
+       .find(item => item.workspaceId === workspaceId)
+     if (workspace === undefined) {
+@@ -240,6 +257,35 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     return attempt
+   }
+ 
++  private mintNoWorkspaceCwd(): string {
++    const home = this.ctx.remote.$host.home
++    const sep = home !== undefined && home.includes('\\') ? '\\' : '/'
++    const base = home !== undefined && home !== ''
++      ? `${home.replace(/[\\/]+$/, '')}${sep}.dsh${sep}no-workspace`
++      : '/tmp/.dsh/no-workspace'
++    return `${base}${sep}s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
++  }
++
++  private createInNoWorkspace(options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
++    const snapshot = this.workspaces.list.getSnapshot()
++    const accounted = new Set<SessionId>(snapshot.items.flatMap(item => item.sessionIds))
++    const archived = snapshot.archivedSessionIds
++    const sessions = this.sessions.list.getSnapshot()
++    const blank = sessions.ids.find((id) => {
++      const summary = sessions.byId[id]
++      const listed = summary?.projectionValues?.agentPreset
++      return summary !== undefined && summary.blank && isNoWorkspacePath(summary.cwd)
++        && !accounted.has(id) && !archived.includes(id)
++        && (options.agentPreset === undefined || typeof listed !== 'string' || listed === options.agentPreset)
++    })
++    const blankCwd = blank === undefined ? undefined : sessions.byId[blank]?.cwd
++    return this.createNamed({
++      cwd: blankCwd ?? this.mintNoWorkspaceCwd(),
++      ...(blank === undefined ? {} : { sessionId: blank }),
++      ...(options.agentPreset === undefined ? {} : { agentPreset: options.agentPreset }),
++    })
++  }
++
+   /** Name the first reusable member blank; a requested preset also skips blanks listing another preset. */
+   private createInWorkspace(workspace: WorkspaceView, options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
+     const archived = this.workspaces.list.getSnapshot().archivedSessionIds
+@@ -263,11 +309,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+    * blank from stale cached list metadata, which hides it from the Session tree;
+    * its projections are reloaded so the row reflects its log.
+    */
+-  private async createNamed(request: {
+-    readonly workspaceId: WorkspaceId
+-    readonly sessionId?: SessionId
+-    readonly agentPreset?: string
+-  }): Promise<SessionId> {
++  private async createNamed(
++    request: ({ readonly workspaceId: WorkspaceId } | { readonly cwd: string }) & {
++      readonly sessionId?: SessionId
++      readonly agentPreset?: string
++    },
++  ): Promise<SessionId> {
+     const sessionId = await this.sessions.create(request)
+     const named = request.sessionId
+     if (named !== undefined && named !== sessionId) {
+@@ -374,10 +421,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     const currentWorkspaceId = current === undefined
+       ? undefined
+       : workspace.items.find(item => item.sessionIds.includes(current))?.workspaceId
++    const currentInNoWorkspace = current !== undefined
++      && currentWorkspaceId === undefined
++      && isNoWorkspacePath(sessions.byId[current]?.cwd)
+     const recent = workspace.phase === 'ready' && sessions.phase === 'ready'
+       ? recentWorkspace(workspace.items, sessions.byId)
+       : undefined
+-    const target = workspaceId ?? currentWorkspaceId ?? recent
++    const target = workspaceId ?? (currentInNoWorkspace ? NO_WORKSPACE_ID : (currentWorkspaceId ?? recent))
+     if (target === undefined) {
+       if (initializeDraft) {
+         this.notify({ kind: 'createFailed', message: this.ctx.locale.bind('workspace')('draft.workspaceRequired') })
+@@ -500,6 +550,28 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     const summary = saved.sessionId === undefined ? undefined : sessions.byId[saved.sessionId]
+     const workspace = summary === undefined ? undefined
+       : workspaces.items.find(item => item.sessionIds.includes(summary.id))
++    if (summary !== undefined && summary.blank && workspace === undefined
++      && summary.cwd !== undefined && isNoWorkspacePath(summary.cwd)
++      && !workspaces.archivedSessionIds.includes(summary.id)) {
++      const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
++      this.restorationNavigation = navigation
++      await this.sessions.refreshProjections(summary.id)
++      const recorded = this.sessions.list.getSnapshot().byId[summary.id]?.projectionValues?.agentPreset
++      let restoredId: SessionId
++      try {
++        restoredId = await this.createNamed({
++          cwd: summary.cwd,
++          sessionId: summary.id,
++          ...(typeof recorded === 'string' ? { agentPreset: recorded } : {}),
++        })
++      } catch (error: unknown) {
++        const code = sessionCreateErrorOf(error)?.rpcError.code
++        if (code !== 'agent-preset/not-found' && code !== 'agent-preset/invalid') throw error
++        restoredId = await this.createNamed({ cwd: summary.cwd, sessionId: summary.id })
++      }
++      if (!navigation.aborted) this.replaceMain(restoredId, navigation, 'preserve')
++      return
++    }
+     if (summary !== undefined && (!summary.blank || workspace === undefined)) {
+       this.replaceMain(summary.id, this.lifetime.signal, 'preserve')
+       return
+diff --git a/packages/client/ui-workspace/tests/workspace-picker.client.spec.tsx b/packages/client/ui-workspace/tests/workspace-picker.client.spec.tsx
+index 65aed97b8c..c6b1aba769 100644
+--- a/packages/client/ui-workspace/tests/workspace-picker.client.spec.tsx
++++ b/packages/client/ui-workspace/tests/workspace-picker.client.spec.tsx
+@@ -499,4 +499,45 @@ describe('WorkspacePicker', () => {
+     expect(screen.getByRole<HTMLButtonElement>('menuitem', { name: 'Alpha' }).disabled).toBe(false)
+     expect(screen.queryByRole('menuitem', { name: '添加工作区…' })).toBeNull()
+   })
++
++  it('offers "Not work in workspace" when allowNoWorkspace is enabled, including with an empty workspace list', () => {
++    const onPick = vi.fn()
++    const onClose = vi.fn()
++    const anchorRef = anchor()
++    document.body.append(anchorRef.current)
++    onTestFinished(() => { anchorRef.current.remove() })
++    const { renderSlot } = flowProbe()
++    const occupancy = occupancySource(true)
++    const renderWith = (items: readonly WorkspaceView[], selectedId?: WorkspaceId) => (
++      <WorkspacePicker
++        open
++        anchorRef={anchorRef}
++        selectedId={selectedId}
++        allowNoWorkspace
++        useSessions={hook(sessions)}
++        useSessionStatus={hook(noPendingInteraction)}
++        useSessionRetainInfo={() => undefined}
++        usePanelInfo={usePanelInfo} useContextMenu={contextMenuHook()} useResource={useResource}
++        useWorkspaces={hook(workspaceState(items))}
++        {...allowAllAccess}
++        {...responsiveHooks()} {...themeHooks()}
++        onPick={onPick}
++        onClose={onClose}
++        createWorkspace={vi.fn()}
++        useDirectoryFlow={occupancy.useDirectoryFlow}
++        renderSlot={renderSlot}
++        t={t}
++      />
++    )
++    const view = render(renderWith([workspace('alpha', 'Alpha')], wid('::no-workspace')))
++    expect(screen.getAllByRole('menuitem').map(entry => entry.textContent))
++      .toEqual(['Alpha', '不在工作区中工作', '添加工作区…'])
++    fireEvent.click(screen.getByRole('menuitem', { name: '不在工作区中工作' }))
++    expect(onPick).toHaveBeenCalledWith(wid('::no-workspace'))
++
++    // Even with zero registered workspaces, the 2-item menu stays open instead of auto-launching directory flow
++    view.rerender(renderWith([]))
++    expect(screen.getAllByRole('menuitem').map(entry => entry.textContent))
++      .toEqual(['不在工作区中工作', '添加工作区…'])
++  })
+ })
+diff --git a/packages/preset/agent-preset-registry/src/definition.ts b/packages/preset/agent-preset-registry/src/definition.ts
+index 548ad5623b..83a8082208 100644
+--- a/packages/preset/agent-preset-registry/src/definition.ts
++++ b/packages/preset/agent-preset-registry/src/definition.ts
+@@ -7,6 +7,8 @@ export interface PresetDefinition {
+   readonly name?: string
+   readonly description?: string
+   readonly order?: number
++  /** Whether the interactive roster lists this preset. The configured default stays visible. */
++  readonly listed?: boolean
+   readonly plugins: readonly (Omit<EntryOptions, 'id' | 'disabled'> & { id?: string; disabled?: EntryOptions['disabled'] | JsExpr })[]
+ }
+ 
+diff --git a/packages/preset/agent-preset-registry/src/index.ts b/packages/preset/agent-preset-registry/src/index.ts
+index c155f587a7..dabae775fc 100644
+--- a/packages/preset/agent-preset-registry/src/index.ts
++++ b/packages/preset/agent-preset-registry/src/index.ts
+@@ -215,12 +215,17 @@ export class AgentPresetRegistry extends TypertRemoteService {
+   }
+ 
+   /** Read the selection roster.
+-   * @returns Current presets, each marked when it is the default.
++   * @returns Listed presets and the configured default, marked when present.
+    */
+   @Remote('list')
+   async remoteExportList(): Promise<AgentPresetRoster> {
+     const defaultId = this.defaultId
+-    return { presets: (await this.list()).map(row => ({ ...row, isDefault: row.id === defaultId })) }
++    const rows = await this.list()
++    return {
++      presets: rows
++        .filter(row => row.id === defaultId || this.definitions.get(row.id)?.config.listed !== false)
++        .map(row => ({ ...row, isDefault: row.id === defaultId })),
++    }
+   }
+ 
+   /** Resolve an identity without starting an Agent.
+diff --git a/packages/preset/agent-preset-registry/src/types.ts b/packages/preset/agent-preset-registry/src/types.ts
+index c9c72f6bf5..0e27c0122c 100644
+--- a/packages/preset/agent-preset-registry/src/types.ts
++++ b/packages/preset/agent-preset-registry/src/types.ts
+@@ -44,7 +44,7 @@ export interface AgentPresetRow {
+ 
+ /** The roster one deployment currently supplies. */
+ export interface AgentPresetRoster {
+-  /** Every current declaration, including activation failures. */
++  /** Interactive presets, including activation failures and any configured default. */
+   readonly presets: readonly AgentPresetRow[]
+ }
+ 
+diff --git a/packages/preset/agent-preset-registry/tests/registry.spec.ts b/packages/preset/agent-preset-registry/tests/registry.spec.ts
+index 85d74b2f33..e6940a9faa 100644
+--- a/packages/preset/agent-preset-registry/tests/registry.spec.ts
++++ b/packages/preset/agent-preset-registry/tests/registry.spec.ts
+@@ -70,6 +70,21 @@ describe('declarative preset revisions', () => {
+     expect(ctx.agentPresets.inspectCompositions()).toEqual([])
+   })
+ 
++  it('omits an unlisted preset from interactive selection while allowing an explicit mount', async () => {
++    const ctx = await setup()
++    await declare(ctx, { ...contribution('standard'), listed: false })
++    await declare(ctx, { ...contribution('worker'), listed: false })
++    await declare(ctx, contribution('public'))
++
++    expect((await ctx.agentPresets.remoteExportList()).presets).toEqual([
++      { id: 'public', isDefault: false },
++      { id: 'standard', isDefault: true },
++    ])
++    expect((await ctx.agentPresets.list()).map(row => row.id)).toContain('worker')
++    const worker = await agentOn(ctx, 'worker-session', 'worker')
++    expect(ctx.tools.getAll(worker).map(tool => tool.name)).toEqual(['worker'])
++  })
++
+   it('reports a failed definition while allowing healthy definitions and the host to start', async () => {
+     const ctx = await setup()
+     await declare(ctx, { id: 'broken', plugins: [{ name: 'missing-preset-plugin-for-test' }] })
+diff --git a/packages/preset/agent-preset/src/index.ts b/packages/preset/agent-preset/src/index.ts
+index 2e718fa454..a2561f66ad 100644
+--- a/packages/preset/agent-preset/src/index.ts
++++ b/packages/preset/agent-preset/src/index.ts
+@@ -18,6 +18,7 @@ export default class AgentPreset {
+     name: z.string(),
+     description: z.string(),
+     order: z.number(),
++    listed: z.boolean().default(true),
+     // Cordis owns individual plugin schemas; the registry validates entry structure.
+     plugins: z.array(z.any()).required(),
+   }) as z<Config>
