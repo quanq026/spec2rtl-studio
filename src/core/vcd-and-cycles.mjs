@@ -10,8 +10,8 @@
 
 const FAIL_SIGNAL_RE = /\b(err|error|fail|failed|mismatch|tb_fail|assertion|fatal)\b/i;
 const CLOCK_SIGNAL_RE = /^(clk|clock|i_clk|clk_i|clk_sys|sys_clk|pclk|aclk)$/i;
-const MAX_COMPARE_CYCLES = 4096;
-const MAX_COMPARE_WIDTH = 256;
+const MAX_COMPARE_CYCLES = 16384;
+const MAX_COMPARE_WIDTH = 2048;
 
 function formatVal(v) {
   if (v === undefined || v === null || v === '') return 'x';
@@ -368,6 +368,66 @@ export function compareCycles4State(expected = [], actual = [], options = {}) {
   };
 }
 
+/**
+ * Parse JSON while preserving arbitrary-precision integer literals (>= 16 digits, > 53-bit IEEE-754)
+ * as exact decimal strings so wide hardware vectors (64/128/256/512+ bit) never suffer float64 truncation.
+ */
+export function parseJsonPreservingLargeInts(rawText) {
+  const s = String(rawText ?? '');
+  let out = '';
+  let i = 0;
+  const n = s.length;
+  let inStr = false;
+  let esc = false;
+
+  while (i < n) {
+    const ch = s[i];
+    if (inStr) {
+      out += ch;
+      if (esc) {
+        esc = false;
+      } else if (ch === '\\') {
+        esc = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      const start = i;
+      if (ch === '-') i += 1;
+      const digStart = i;
+      while (i < n && s[i] >= '0' && s[i] <= '9') i += 1;
+      const digCount = i - digStart;
+      const nextCh = i < n ? s[i] : '';
+      const isFloat = nextCh === '.' || nextCh === 'e' || nextCh === 'E';
+      if (isFloat) {
+        while (i < n && /[0-9eE+\-.]/.test(s[i])) i += 1;
+        out += s.slice(start, i);
+      } else if (digCount >= 16) {
+        out += `"${s.slice(start, i)}"`;
+      } else {
+        out += s.slice(start, i);
+      }
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return JSON.parse(out);
+}
+
 export function parseGoldenVectorBits(raw, width, { allowUnknown = true } = {}) {
   const w = Math.max(1, Number(width || 1));
   const fallback = allowUnknown ? '0'.repeat(w) : null;
@@ -479,11 +539,118 @@ export function generateGoldenVerilogTestbench(options = {}) {
     }
   }
 
+  const readInputVal = (v, portName) => v?.[portName] ?? v?.inputs?.[portName] ?? v?.in?.[portName];
+  const readExpectedObj = (v) => v?.expected_outputs || v?.outputs || v?.expected || v?.out || null;
+
+  const isMealyClocked = Boolean(clockName && !explicitClock && latencyCycles === 0);
+  const syncResetActiveBit = resetPolarity === 'sync_active_low' ? '0' : resetPolarity === 'sync_active_high' ? '1' : null;
+  const anyResetActiveBit = resetPolarity.endsWith('active_low') ? '0' : resetPolarity.endsWith('active_high') ? '1' : null;
+  const findResetPort = (activeBit) =>
+    activeBit
+      ? nonClockInputs.find((p) =>
+          activeBit === '0'
+            ? /^(?:rst_n|reset_n|aresetn|preset_n|s_rst_n)$/i.test(p.name)
+            : /^(?:rst|reset|s_rst)$/i.test(p.name)
+        ) || nonClockInputs.find((p) => /rst|reset/i.test(p.name)) || null
+      : null;
+  const syncResetPort = findResetPort(syncResetActiveBit);
+  const anyResetPort = findResetPort(anyResetActiveBit);
+  const isSyncResetAsserted = (vec) => {
+    if (!syncResetPort || !syncResetActiveBit) return false;
+    const raw = readInputVal(vec, syncResetPort.name);
+    if (raw === undefined || raw === null) return false;
+    return formatGoldenVectorLiteralBits(raw, syncResetPort.width) === syncResetActiveBit;
+  };
+  const isAnyResetAsserted = (vec) => {
+    if (!anyResetPort || !anyResetActiveBit) return false;
+    const raw = readInputVal(vec, anyResetPort.name);
+    if (raw === undefined || raw === null) return false;
+    return formatGoldenVectorLiteralBits(raw, anyResetPort.width) === anyResetActiveBit;
+  };
+
+  // Detect request-completion `start`/`busy`/`done` sequential FSMs so Auto-TB synchronizes on `done === 1'b1`
+  // rather than locking RTL microarchitecture to Python's synthetic cycle count.
+  const canTryStartBusyDone = Boolean(
+    clockName &&
+      !explicitClock &&
+      latencyCycles >= 1 &&
+      nonClockInputs.some((p) => p.name === 'start' && p.width === 1) &&
+      outputPorts.some((p) => p.name === 'done' && p.width === 1) &&
+      outputPorts.some((p) => p.name === 'busy' && p.width === 1)
+  );
+  let useStartBusyDoneHandshake = false;
+  const txEvents = [];
+  if (canTryStartBusyDone && vectors.length > 0) {
+    let validSchedule = true;
+    const bit1 = (raw) => (raw === undefined || raw === null ? null : formatGoldenVectorLiteralBits(raw, 1));
+    let i = 0;
+    while (i < vectors.length) {
+      const vec = vectors[i] || {};
+      if (isAnyResetAsserted(vec)) {
+        txEvents.push({ kind: 'cycle', vec, ci: i });
+        i += 1;
+        continue;
+      }
+      if (bit1(readInputVal(vec, 'start')) === '1') {
+        let doneIdx = -1;
+        for (let j = i; j < vectors.length; j++) {
+          const cand = vectors[j] || {};
+          if (j > i && (isAnyResetAsserted(cand) || bit1(readInputVal(cand, 'start')) === '1')) {
+            break;
+          }
+          if (bit1(readExpectedObj(cand)?.done) === '1') {
+            doneIdx = j;
+            break;
+          }
+        }
+        if (doneIdx < 0) {
+          validSchedule = false;
+          break;
+        }
+        txEvents.push({
+          kind: 'tx',
+          startVec: vec,
+          idleVec: doneIdx > i ? (vectors[i + 1] || null) : null,
+          doneVec: vectors[doneIdx] || {},
+          startCi: i,
+          doneCi: doneIdx,
+        });
+        i = doneIdx + 1;
+        // Verify 1 post-done idle cycle when present, then skip redundant trailing idle waits before next start/reset
+        if (i < vectors.length) {
+          const post = vectors[i] || {};
+          if (
+            !isAnyResetAsserted(post) &&
+            bit1(readInputVal(post, 'start')) !== '1' &&
+            bit1(readExpectedObj(post)?.done) === '0'
+          ) {
+            txEvents.push({ kind: 'cycle', vec: post, ci: i });
+            i += 1;
+            while (i < vectors.length) {
+              const tail = vectors[i] || {};
+              if (isAnyResetAsserted(tail) || bit1(readInputVal(tail, 'start')) === '1' || bit1(readExpectedObj(tail)?.done) === '1') {
+                break;
+              }
+              i += 1;
+            }
+          }
+        }
+        continue;
+      }
+      txEvents.push({ kind: 'cycle', vec, ci: i });
+      i += 1;
+    }
+    if (validSchedule && txEvents.some((e) => e.kind === 'tx')) {
+      useStartBusyDoneHandshake = true;
+    }
+  }
+
   const lines = [
     `// AUTO-GENERATED SPEC2RTL GOLDEN TESTBENCH for ${top}`,
     '`timescale 1ns/1ps',
     `module ${tbModuleName};`,
     "  logic tb_fail = 1'b0;",
+    ...(useStartBusyDoneHandshake ? ['  integer wait_cyc;'] : []),
   ];
   for (const p of inputPorts) {
     lines.push(p.width > 1 ? `  logic [${p.width - 1}:0] ${p.name};` : `  logic ${p.name};`);
@@ -496,25 +663,6 @@ export function generateGoldenVerilogTestbench(options = {}) {
   lines.push(`  ${top} dut (${portConns});`, '', '  initial begin');
   lines.push(`    $dumpfile("${vcdPath}");`);
   lines.push(`    $dumpvars(0, ${tbModuleName});`);
-
-  const readInputVal = (v, portName) => v?.[portName] ?? v?.inputs?.[portName] ?? v?.in?.[portName];
-  const readExpectedObj = (v) => v?.expected_outputs || v?.outputs || v?.expected || v?.out || null;
-
-  const isMealyClocked = Boolean(clockName && !explicitClock && latencyCycles === 0);
-  const syncResetActiveBit = resetPolarity === 'sync_active_low' ? '0' : resetPolarity === 'sync_active_high' ? '1' : null;
-  const syncResetPort = syncResetActiveBit
-    ? nonClockInputs.find((p) =>
-        syncResetActiveBit === '0'
-          ? /^(?:rst_n|reset_n|aresetn|preset_n|s_rst_n)$/i.test(p.name)
-          : /^(?:rst|reset|s_rst)$/i.test(p.name)
-      ) || nonClockInputs.find((p) => /rst|reset/i.test(p.name)) || null
-    : null;
-  const isSyncResetAsserted = (vec) => {
-    if (!syncResetPort || !syncResetActiveBit) return false;
-    const raw = readInputVal(vec, syncResetPort.name);
-    if (raw === undefined || raw === null) return false;
-    return formatGoldenVectorLiteralBits(raw, syncResetPort.width) === syncResetActiveBit;
-  };
 
   if (clockName) {
     const initClk = explicitClock ? formatGoldenVectorLiteralBits(readInputVal(vectors[0], clockName), 1) : '0';
@@ -566,30 +714,70 @@ export function generateGoldenVerilogTestbench(options = {}) {
     }
   };
 
-  for (let ci = 0; ci < vectors.length; ci++) {
-    const vec = vectors[ci] || {};
-    for (const p of nonClockInputs) {
-      const bits = formatGoldenVectorLiteralBits(readInputVal(vec, p.name), p.width);
-      lines.push(`    ${p.name} = ${formatGoldenVerilogLiteral(bits, p.width)};`);
-    }
-    if (clockName) {
-      if (explicitClock) {
-        const cBit = formatGoldenVectorLiteralBits(readInputVal(vec, clockName), 1);
-        lines.push(`    #5; ${clockName} = 1'b${cBit}; #5;`);
-        emitChecks(ci, vec, ci < firstActiveClockCycle);
-      } else if (isMealyClocked && !(ci === 0 && isSyncResetAsserted(vec)) && vec?.sample_phase !== 'post_edge') {
-        // Mealy / latency_cycles=0 clocked module: sample y[t]=g(s[t],x[t]) pre-posedge (including mid-run sync reset!), then commit s[t+1]=f(s[t],x[t])
-        lines.push('    #8;');
-        emitChecks(ci, vec, false);
-        lines.push(`    ${clockName} = 1'b1; #8; ${clockName} = 1'b0; #2;`);
-      } else {
+  if (useStartBusyDoneHandshake) {
+    for (const ev of txEvents) {
+      if (ev.kind === 'cycle') {
+        const vec = ev.vec || {};
+        for (const p of nonClockInputs) {
+          const bits = formatGoldenVectorLiteralBits(readInputVal(vec, p.name), p.width);
+          lines.push(`    ${p.name} = ${formatGoldenVerilogLiteral(bits, p.width)};`);
+        }
         lines.push(`    #8; ${clockName} = 1'b1; #2;`);
-        emitChecks(ci, vec, false);
+        emitChecks(ev.ci, vec, false);
+        lines.push(`    #8; ${clockName} = 1'b0; #2;`);
+      } else {
+        for (const p of nonClockInputs) {
+          const bits = formatGoldenVectorLiteralBits(readInputVal(ev.startVec, p.name), p.width);
+          lines.push(`    ${p.name} = ${formatGoldenVerilogLiteral(bits, p.width)};`);
+        }
+        lines.push(`    #8; ${clockName} = 1'b1; #2;`);
+        lines.push('    wait_cyc = 0;');
+        lines.push("    while ((done !== 1'b1) && (wait_cyc < 16384)) begin");
+        lines.push(`      #8; ${clockName} = 1'b0; #2;`);
+        if (ev.idleVec) {
+          for (const p of nonClockInputs) {
+            const bits = p.name === 'start' ? '0' : formatGoldenVectorLiteralBits(readInputVal(ev.idleVec, p.name), p.width);
+            lines.push(`      ${p.name} = ${formatGoldenVerilogLiteral(bits, p.width)};`);
+          }
+        } else {
+          lines.push("      start = 1'b0;");
+        }
+        lines.push(`      #8; ${clockName} = 1'b1; #2;`);
+        lines.push('      wait_cyc = wait_cyc + 1;');
+        lines.push('    end');
+        lines.push(
+          `    if (done !== 1'b1) begin tb_fail = 1'b1; #2 $fatal(1, "GOLDEN_ORACLE_TIMEOUT tx_start_cycle=%0d (done did not assert within 16384 cycles)", ${ev.startCi}); end`
+        );
+        emitChecks(ev.doneCi, ev.doneVec, false);
         lines.push(`    #8; ${clockName} = 1'b0; #2;`);
       }
-    } else {
-      lines.push('    #10;');
-      emitChecks(ci, vec, false);
+    }
+  } else {
+    for (let ci = 0; ci < vectors.length; ci++) {
+      const vec = vectors[ci] || {};
+      for (const p of nonClockInputs) {
+        const bits = formatGoldenVectorLiteralBits(readInputVal(vec, p.name), p.width);
+        lines.push(`    ${p.name} = ${formatGoldenVerilogLiteral(bits, p.width)};`);
+      }
+      if (clockName) {
+        if (explicitClock) {
+          const cBit = formatGoldenVectorLiteralBits(readInputVal(vec, clockName), 1);
+          lines.push(`    #5; ${clockName} = 1'b${cBit}; #5;`);
+          emitChecks(ci, vec, ci < firstActiveClockCycle);
+        } else if (isMealyClocked && !(ci === 0 && isSyncResetAsserted(vec)) && vec?.sample_phase !== 'post_edge') {
+          // Mealy / latency_cycles=0 clocked module: sample y[t]=g(s[t],x[t]) pre-posedge (including mid-run sync reset!), then commit s[t+1]=f(s[t],x[t])
+          lines.push('    #8;');
+          emitChecks(ci, vec, false);
+          lines.push(`    ${clockName} = 1'b1; #8; ${clockName} = 1'b0; #2;`);
+        } else {
+          lines.push(`    #8; ${clockName} = 1'b1; #2;`);
+          emitChecks(ci, vec, false);
+          lines.push(`    #8; ${clockName} = 1'b0; #2;`);
+        }
+      } else {
+        lines.push('    #10;');
+        emitChecks(ci, vec, false);
+      }
     }
   }
 
@@ -597,7 +785,7 @@ export function generateGoldenVerilogTestbench(options = {}) {
     `    $display("GOLDEN_ORACLE_PASS: %0d vectors verified on ${top}", ${vectors.length});`,
     '    $finish;',
     '  end',
-    '  initial begin #2000000; $fatal(1, "GOLDEN_ORACLE_TIMEOUT"); end',
+    '  initial begin #20000000; $fatal(1, "GOLDEN_ORACLE_TIMEOUT"); end',
     'endmodule',
     ''
   );

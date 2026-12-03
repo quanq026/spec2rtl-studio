@@ -9,10 +9,15 @@ import { fileURLToPath } from 'node:url';
 import {
   PHASES,
   TARGET_FLOWS,
+  TASK_BRIEF_FILE,
+  SPEC_EXTRACTED_FILE,
   resolveTargetFlow,
   classifyFileRole,
   validatePlanFile,
   validateHardwareDictionaryFile,
+  extractVerilogModuleSignatures,
+  verifySpecContractOrPseudocode,
+  getEffectiveMaxAutoRetries,
   classifyCommandKinds,
   isSubfunctionVerified,
   invalidateDownstreamDependents,
@@ -31,6 +36,7 @@ import {
   validateGoldenVectorsFile,
   isModuleGateLevelOnly,
   auditGateLevelVerilog,
+  auditAntiVectorMemorization,
   formatWorkflowBanner,
   formatWakeupBanner,
   saveLessons,
@@ -55,6 +61,7 @@ import {
   inspectVcdDelta,
   compareCycles4State,
   parseGoldenVectorBits,
+  parseJsonPreservingLargeInts,
   generateGoldenVerilogTestbench,
 } from '../src/core/vcd-and-cycles.mjs';
 import {
@@ -4705,5 +4712,508 @@ endmodule
     for (const d of [ws, globalDir]) {
       try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
     }
+  }
+});
+
+test('34. Harness v1.2.0: task_brief conservation, Verilog pinout drift guard, PDF spec_extracted.txt + TOC filter, connected DAG reachability, calibrated Hard Abstention & wide/multi-cycle golden support', async () => {
+  const ws = makeTmpDir('rtl-v12-');
+  try {
+    // 34.1 ingestSpecText filters dotted TOC leaders and retains >32 real sections (up to 96)
+    const tocAndSections = [
+      '# Synthetic Hardware Manual',
+      '1.1 Overview ........... 4',
+      '1.2 Register Map . . . . . 9',
+      ...Array.from({ length: 42 }, (_, i) => `${i + 1}.1 Real Section ${i + 1}\nDetails for unit ${i + 1} with input [31:0] sig_${i}.`),
+    ].join('\n');
+    const ingToc = ingestSpecText(ws, 'MANUAL.txt', tocAndSections);
+    assert.equal(ingToc.headings.some((h) => /Overview|Register Map/.test(h.title)), false, 'Dotted TOC lines must not pollute headings');
+    assert.ok(ingToc.sections.length >= 42, `Expected >= 42 real sections retained, got ${ingToc.sections.length}`);
+
+    // Real minimal PDF ingestion writes .spec2rtl/spec_extracted.txt and FastStart never injects raw %PDF binary
+    const pdfPath = path.join(ws, 'mini_spec.pdf');
+    let pdfCreated = false;
+    try {
+      execFileSync(
+        'python',
+        [
+          '-c',
+          'import sys; from pypdf import PdfWriter; w = PdfWriter(); w.add_blank_page(200, 200); open(sys.argv[1], "wb").write(b"") or w.write(open(sys.argv[1], "wb"))',
+          pdfPath,
+        ],
+        { stdio: 'pipe', timeout: 10000 }
+      );
+      pdfCreated = fs.existsSync(pdfPath);
+    } catch {
+      pdfCreated = false;
+    }
+    if (pdfCreated) {
+      const tools = captureTools(ws);
+      const pdfRes = await tools.get('spec_ingest').execute({ spec_path: 'mini_spec.pdf' });
+      assert.equal(pdfRes.ok, true, `PDF spec_ingest failed: ${pdfRes.summary}`);
+      assert.equal(pdfRes.extracted_text_path, `.spec2rtl/${SPEC_EXTRACTED_FILE}`);
+      assert.ok(fs.existsSync(path.join(ws, '.spec2rtl', SPEC_EXTRACTED_FILE)));
+      const archBrief = buildSubagentFastStartBrief(ws, 'spec-architect', loadState(ws));
+      assert.doesNotMatch(archBrief, /%PDF-/, 'FastStart brief must never inject raw PDF binary bytes');
+      assert.match(archBrief, /spec_extracted\.txt/);
+    }
+
+    // 34.2 UserPromptSubmit persists verbatim task_brief.md (appending follow-ups once started) + FastStart injects <spec2rtl_user_task_brief> + large-spec compute tier
+    const designPrompt = [
+      'Design a packet framer module with exact Verilog interface:',
+      '```verilog',
+      'module pkt_framer_top (',
+      '  input  wire        clk,',
+      '  input  wire        rst_n,   // sync active-low reset',
+      '  input  wire        start,',
+      '  input  wire [63:0] data_in,',
+      '  output reg         busy,',
+      '  output reg         done,',
+      '  output reg  [63:0] frame_out',
+      ');',
+      '```',
+    ].join('\n');
+    await handleHookEvent('UserPromptSubmit', { prompt: designPrompt, agent_role: 'rtl-orchestrator', is_subagent: false }, ws);
+    const briefFile = path.join(ws, '.spec2rtl', TASK_BRIEF_FILE);
+    assert.ok(fs.existsSync(briefFile), 'Root user prompt must be persisted to .spec2rtl/task_brief.md');
+    assert.match(fs.readFileSync(briefFile, 'utf8'), /module pkt_framer_top/);
+
+    // Once pipeline starts, short follow-up appends without erasing Turn-1 Verilog signature
+    const stMid = loadState(ws);
+    stMid.artifacts.ingested_ready = true;
+    saveState(ws, stMid);
+    await handleHookEvent('UserPromptSubmit', { prompt: 'Keep zero latches and verify 3 transactions.', agent_role: 'rtl-orchestrator', is_subagent: false }, ws);
+    const briefAfterFollowup = fs.readFileSync(briefFile, 'utf8');
+    assert.match(briefAfterFollowup, /module pkt_framer_top/);
+    assert.match(briefAfterFollowup, /--- \[User Follow-up\] ---/);
+
+    const fastBrief = buildSubagentFastStartBrief(ws, 'spec-architect', loadState(ws));
+    assert.match(fastBrief, /<spec2rtl_user_task_brief>[\s\S]*pkt_framer_top[\s\S]*<\/spec2rtl_user_task_brief>/);
+
+    // Large spec upgrades spec-architect to workhorse_high (economy pool), compact stays economy_medium
+    const largeArch = decideComputeAllocation({
+      role: 'spec-architect',
+      state: { phase: PHASES.UNDERSTANDING },
+      ingestedSpec: { char_count: 45000, headings: [] },
+    });
+    assert.equal(largeArch.tier, COMPUTE_TIERS.workhorse_high.id);
+    assert.equal(largeArch.pool, 'economy');
+    const smallArch = decideComputeAllocation({
+      role: 'spec-architect',
+      state: { phase: PHASES.UNDERSTANDING },
+      ingestedSpec: { char_count: 2400, headings: [{ title: '1 Intro' }] },
+    });
+    assert.equal(smallArch.tier, COMPUTE_TIERS.economy_medium.id);
+
+    // 34.3 extractVerilogModuleSignatures & Contract Pinout Guard catch renamed top, dropped/extra ports, and width mismatch
+    const parsedSigs = extractVerilogModuleSignatures(designPrompt);
+    assert.equal(parsedSigs.length, 1);
+    assert.equal(parsedSigs[0].name, 'pkt_framer_top');
+    assert.equal(parsedSigs[0].ports.length, 7);
+    assert.equal(parsedSigs[0].ports.find((p) => p.name === 'data_in')?.width, 64);
+
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'summaries.md'), '# Packet Framer Summary\nIterative multi-cycle packet framer with start/done handshake.\n', 'utf8');
+    const makeDictEntry = (name, inputs, outputs) => ({
+      name,
+      inputs,
+      outputs,
+      clock_domain: 'clk',
+      reset_polarity: 'sync_active_low',
+      latency_cycles: 4,
+      handshake: 'req_ack',
+      functionality: 'Packet framer',
+      steps: ['Latch data_in on start', 'Emit frame_out with done=1'],
+      reference: 'Task brief',
+    });
+
+    // Wrong top_module name -> rejected
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'plan.json'), JSON.stringify({
+      top_module: 'renamed_framer',
+      target_flow: 'native_sv',
+      subfunctions: [{ name: 'renamed_framer', calls: [], complexity: 'medium' }],
+    }), 'utf8');
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+      subfunctions: [makeDictEntry('renamed_framer', [{ name: 'clk', width: 1 }], [{ name: 'done', width: 1 }])],
+    }), 'utf8');
+    const driftTop = verifySpecContractOrPseudocode(ws, 'contract');
+    assert.equal(driftTop.ok, false);
+    assert.match(driftTop.error, /Contract Drift Guard.*pkt_framer_top/);
+
+    // Right top_module but wrong width & invented extra port -> rejected
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'plan.json'), JSON.stringify({
+      top_module: 'pkt_framer_top',
+      target_flow: 'native_sv',
+      subfunctions: [{ name: 'pkt_framer_top', calls: [], complexity: 'medium' }],
+    }), 'utf8');
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+      subfunctions: [makeDictEntry(
+        'pkt_framer_top',
+        [{ name: 'clk', width: 1 }, { name: 'rst_n', width: 1 }, { name: 'start', width: 1 }, { name: 'data_in', width: 32 }, { name: 'bogus_in', width: 1 }],
+        [{ name: 'busy', width: 1 }, { name: 'done', width: 1 }, { name: 'frame_out', width: 64 }]
+      )],
+    }), 'utf8');
+    const driftPort = verifySpecContractOrPseudocode(ws, 'contract');
+    assert.equal(driftPort.ok, false);
+    assert.match(driftPort.error, /Contract Pinout Guard.*data_in.*width mismatch.*bogus_in/);
+
+    // Exact matching signature -> accepted
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+      subfunctions: [makeDictEntry(
+        'pkt_framer_top',
+        [{ name: 'clk', width: 1 }, { name: 'rst_n', width: 1 }, { name: 'start', width: 1 }, { name: 'data_in', width: 64 }],
+        [{ name: 'busy', width: 1 }, { name: 'done', width: 1 }, { name: 'frame_out', width: 64 }]
+      )],
+    }), 'utf8');
+    const pinoutOk = verifySpecContractOrPseudocode(ws, 'contract');
+    assert.equal(pinoutOk.ok, true, `Exact pinout must pass: ${pinoutOk.error || ''}`);
+
+    // 34.4 Connected hierarchical DAG reachability & coarse module cap
+    const disconnPlan = path.join(ws, 'disconn_plan.json');
+    fs.writeFileSync(disconnPlan, JSON.stringify({
+      top_module: 'iter_div_top',
+      target_flow: 'native_sv',
+      subfunctions: [
+        { name: 'div_step', calls: [] },
+        { name: 'iter_div_top', calls: [] },
+      ],
+    }), 'utf8');
+    const disconnRes = validatePlanFile(disconnPlan);
+    assert.equal(disconnRes.ok, false);
+    assert.match(disconnRes.error, /Disconnected DAG.*div_step/);
+
+    const overFragPlan = path.join(ws, 'overfrag_plan.json');
+    fs.writeFileSync(overFragPlan, JSON.stringify({
+      top_module: 'top7',
+      target_flow: 'native_sv',
+      subfunctions: [
+        { name: 'u1', calls: [] }, { name: 'u2', calls: [] }, { name: 'u3', calls: [] },
+        { name: 'u4', calls: [] }, { name: 'u5', calls: [] }, { name: 'u6', calls: [] },
+        { name: 'top7', calls: ['u1', 'u2', 'u3', 'u4', 'u5', 'u6'] },
+      ],
+    }), 'utf8');
+    const overFragRes = validatePlanFile(overFragPlan);
+    assert.equal(overFragRes.ok, false);
+    assert.match(overFragRes.error, /Over-fragmented plan\.json/);
+
+    // 34.5 Verilator 4.x lint warnings + false SPEC_CONFLICT_RE + calibrated Hard Abstention
+    const v4Gates = detectDeterministicGates({
+      stage: 'rtl_lint',
+      logText: '%Warning-UNUSED: rtl/iter_div_top.sv:12: Signal is not used\n%Error: Exiting due to 3 warning(s)',
+    });
+    assert.equal(v4Gates.hasSyntax, true);
+    const v4Width = detectDeterministicGates({ stage: 'rtl_lint', logText: '%Warning-WIDTH: Operator ASSIGN expects 32 bits' });
+    assert.equal(v4Width.hasWidthLint, true);
+
+    const abstWs = makeTmpDir('rtl-v12-abst-');
+    try {
+      ensureSpec2RtlDir(abstWs);
+      const stA = loadState(abstWs);
+      stA.phase = PHASES.CODING;
+      stA.contract_locked = true;
+      stA.subfunctions = [
+        { ...createSubfunctionEntry('leaf_sub', { wave: 0 }), arch_profile: 'comb_logic', sv_verified: true, synth_clean: true, lint_clean: true, pseudocode_verified: true, python_verified: true, latch_count: 0 },
+        { ...createSubfunctionEntry('iter_div_top', { wave: 1, calls: ['leaf_sub'] }), arch_profile: 'fsm_control', pseudocode_verified: true, python_verified: true },
+      ];
+      saveState(abstWs, stA);
+      assert.equal(getEffectiveMaxAutoRetries(stA), 8);
+
+      // Even if router proposes choice_4_human at failure #2 or #3 on rtl_lint or rtl_sim, never prematurely lock awaiting_human
+      const aggressiveC4Router = {
+        isEnabled: () => true,
+        driverInfo: () => ({ activeDriver: 'mock' }),
+        decideFailureCategory: async () => ({ driver: 'mock', choice: 'syntax_unsynthesizable', confidence: 0.99, abstained: false }),
+        decideDiagnosticBundle: async ({ stage }) => ({
+          d2: { driver: 'mock', choice: stage.includes('rtl_sim') ? 'logic_mismatch' : 'syntax_unsynthesizable', confidence: 0.95, abstained: false },
+          d3: { driver: 'mock', choice: 'choice_4_human', rawTopChoice: 'choice_4_human', confidence: 0.85, abstained: false },
+        }),
+      };
+      for (let i = 0; i < 3; i++) {
+        await handleHookEvent(
+          'PostToolUse',
+          {
+            tool_name: 'rtl_lint',
+            tool_input: { files: ['rtl/iter_div_top.sv'], top: 'iter_div_top' },
+            tool_response: '%Warning-UNUSED: rtl/iter_div_top.sv:8\n%Error: Exiting due to 1 warning(s)',
+            tool_result_data: { ok: false },
+            is_error: true,
+          },
+          abstWs,
+          { decisionRouter: aggressiveC4Router }
+        );
+      }
+      assert.equal(loadState(abstWs).reflection.awaiting_human, false, 'Verilator lint warnings must NEVER trigger Hard Abstention awaiting_human');
+
+      // Hybrid D3 fast-path must NOT be defeated by the word "spec" inside contractSummary
+      const hybridRouter = createDecisionRouter({ driver: 'hybrid', openrouterKey: '' });
+      const bnd = await hybridRouter.decideDiagnosticBundle({
+        stage: 'rtl_lint',
+        logText: '%Warning-UNUSED: rtl/iter_div_top.sv:8\n%Error: Exiting due to 1 warning(s)',
+        latchCount: 0,
+        subfn: { name: 'iter_div_top', calls: ['leaf_sub'] },
+        state: { reflection: { consecutive_failures: 2, max_auto_retries: 4 } },
+        contractSummary: '<spec2rtl_pinned_contract>SPEC.md info_dictionary</spec2rtl_pinned_contract>',
+      });
+      assert.equal(bnd.d3.driver, 'hybrid-local');
+      assert.equal(bnd.d3.choice, 'choice_3_current');
+    } finally {
+      try { fs.rmSync(abstWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
+
+    // 34.6 Wide 512-bit & >4096-cycle compareCycles4State + FastStart first-completion vector preview
+    const wide512 = '0'.repeat(512);
+    const wideCmp = compareCycles4State([wide512, wide512], [wide512, wide512]);
+    assert.equal(wideCmp.ok, true);
+    assert.equal(wideCmp.width, 512);
+    const longTrace = Array.from({ length: 5000 }, () => '1010');
+    assert.equal(compareCycles4State(longTrace, longTrace).ok, true);
+
+    fs.mkdirSync(path.join(ws, '.spec2rtl', 'golden'), { recursive: true });
+    const multiVecs = Array.from({ length: 30 }, (_, c) => ({
+      cycle: c,
+      inputs: { rst_n: c === 0 ? 0 : 1, start: c === 1 ? 1 : 0 },
+      expected_outputs: { busy: c >= 2 && c < 14 ? 1 : 0, done: c === 14 ? 1 : 0, frame_out: c === 14 ? '0x1234' : 'x' },
+    }));
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'golden', 'pkt_framer_top_vectors.json'), JSON.stringify({ vectors: multiVecs }), 'utf8');
+    const stWh = loadState(ws);
+    stWh.phase = PHASES.CODING;
+    stWh.subfunctions = [{ ...createSubfunctionEntry('pkt_framer_top'), pseudocode_verified: true, python_verified: true, vectors_count: 30 }];
+    saveState(ws, stWh);
+    const whBrief = buildSubagentFastStartBrief(ws, 'rtl-workhorse', stWh);
+    assert.match(whBrief, /\[first completion at index=14\]/);
+
+    // 34.7 BigInt-lossless JSON deserialization for >53-bit unquoted integers in golden vectors & Auto-TB
+    const exact256Hex = '6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19';
+    const exact512Hex = '61626380000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000018';
+    const exact256Dec = BigInt(`0x${exact256Hex}`).toString(10);
+    const exact512Dec = BigInt(`0x${exact512Hex}`).toString(10);
+    const rawWideJson = `[{"inputs":{"a":${exact256Dec},"b":${exact512Dec},"small":42,"ratio":1.25},"expected_outputs":{"y":${exact256Dec}}}]`;
+    const parsedWide = parseJsonPreservingLargeInts(rawWideJson);
+    assert.equal(parsedWide[0].inputs.a, exact256Dec);
+    assert.equal(parsedWide[0].inputs.b, exact512Dec);
+    assert.equal(parsedWide[0].inputs.small, 42);
+    assert.equal(parsedWide[0].inputs.ratio, 1.25);
+    const wideTb = generateGoldenVerilogTestbench({
+      top: 'wide_bus_mod',
+      clockDomain: 'combinational',
+      ports: [
+        { name: 'a', width: 256, dir: 'INPUT' },
+        { name: 'b', width: 512, dir: 'INPUT' },
+        { name: 'y', width: 256, dir: 'OUTPUT' },
+      ],
+      vectors: parsedWide,
+    });
+    assert.match(wideTb, new RegExp(`256'h${exact256Hex}`), '256-bit unquoted JSON integer must NOT lose low bits in Auto-TB');
+    assert.match(wideTb, new RegExp(`512'h${exact512Hex}`), '512-bit unquoted JSON integer must NOT lose low bits in Auto-TB');
+
+    // 34.8 Raw pwsh/bash shell bypass cannot mark rtl_sim, rtl_synth, or COMPLETED
+    const shellWs = makeTmpDir('rtl-v12-shell-');
+    try {
+      ensureSpec2RtlDir(shellWs);
+      const stSh = loadState(shellWs);
+      stSh.phase = PHASES.CODING;
+      stSh.contract_locked = true;
+      stSh.top_module = 'demo_top';
+      stSh.subfunctions = [{ ...createSubfunctionEntry('demo_top'), pseudocode_verified: true, python_verified: true, lint_clean: true }];
+      saveState(shellWs, stSh);
+      const shRes = await handleHookEvent(
+        'PostToolUse',
+        {
+          tool_name: 'pwsh',
+          tool_input: { command: 'wsl yosys -p "read_verilog rtl/demo_top.sv; stat" && vvp sim.vvp' },
+          tool_response: 'ok',
+          is_error: false,
+        },
+        shellWs
+      );
+      const stShAfter = loadState(shellWs);
+      assert.equal(stShAfter.subfunctions[0].sv_verified, false, 'Raw pwsh must NOT mark sv_verified=true');
+      assert.equal(stShAfter.subfunctions[0].synth_clean, false, 'Raw pwsh must NOT mark synth_clean=true');
+      assert.equal(stShAfter.phase, PHASES.CODING, 'Raw pwsh must NOT advance phase to COMPLETED');
+      assert.match(String(shRes.additionalContext || ''), /Shell Gate Guard/);
+    } finally {
+      try { fs.rmSync(shellWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
+
+    // 34.9 Degenerate 0-operand called submodule rejected by spec_verify(target="contract")
+    const degWs = makeTmpDir('rtl-v12-deg-');
+    try {
+      ensureSpec2RtlDir(degWs);
+      fs.writeFileSync(path.join(degWs, '.spec2rtl', 'summaries.md'), '# Degenerate Submodule Test\nParent calls dummy_leaf without operand ports.\n', 'utf8');
+      fs.writeFileSync(path.join(degWs, '.spec2rtl', 'plan.json'), JSON.stringify({
+        top_module: 'parent_top',
+        target_flow: 'native_sv',
+        subfunctions: [
+          { name: 'dummy_leaf', calls: [] },
+          { name: 'parent_top', calls: ['dummy_leaf'] },
+        ],
+      }), 'utf8');
+      fs.writeFileSync(path.join(degWs, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+        subfunctions: [
+          makeDictEntry('dummy_leaf', [{ name: 'clk', width: 1 }, { name: 'rst_n', width: 1 }], [{ name: 'done', width: 1 }]),
+          makeDictEntry('parent_top', [{ name: 'clk', width: 1 }, { name: 'rst_n', width: 1 }, { name: 'start', width: 1 }], [{ name: 'done', width: 1 }]),
+        ],
+      }), 'utf8');
+      const degRes = verifySpecContractOrPseudocode(degWs, 'contract');
+      assert.equal(degRes.ok, false);
+      assert.match(degRes.error, /Degenerate Submodule Interface.*dummy_leaf/);
+    } finally {
+      try { fs.rmSync(degWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
+
+    // 34.10 Handshake-synchronized start/busy/done Auto-TB decouples variable-latency sequential FSM from Python cycle count
+    const [ivTool, yosysTool] = await Promise.all([resolveEdaTool('iverilog'), resolveEdaTool('yosys')]);
+    if (ivTool.found && yosysTool.found) {
+      const hsWs = makeTmpDir('rtl-v12-hs-');
+      try {
+        ensureSpec2RtlDir(hsWs);
+        fs.mkdirSync(path.join(hsWs, 'rtl'), { recursive: true });
+        fs.mkdirSync(path.join(hsWs, '.spec2rtl', 'golden'), { recursive: true });
+        fs.writeFileSync(path.join(hsWs, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+          subfunctions: [{
+            name: 'iter_accum_fsm',
+            inputs: [
+              { name: 'clk', width: 1 },
+              { name: 'rst_n', width: 1 },
+              { name: 'start', width: 1 },
+              { name: 'a', width: 16 },
+              { name: 'steps', width: 4 },
+            ],
+            outputs: [
+              { name: 'busy', width: 1 },
+              { name: 'done', width: 1 },
+              { name: 'acc', width: 16 },
+            ],
+            clock_domain: 'clk',
+            reset_polarity: 'sync_active_low',
+            latency_cycles: 1,
+            handshake: 'req_ack',
+            functionality: 'Iterative accumulator adding a for steps cycles',
+            steps: ['Latch a and steps on start', 'Accumulate over steps cycles then pulse done'],
+            reference: 'Synthetic FSM test',
+          }],
+        }), 'utf8');
+        // Python golden emits compact 1-cycle-after-start vectors across 4 transactions, while RTL takes `steps` (e.g. 12, 5, 9, 4) cycles!
+        fs.writeFileSync(path.join(hsWs, '.spec2rtl', 'golden', 'iter_accum_fsm_vectors.json'), JSON.stringify([
+          { inputs: { rst_n: 0, start: 0, a: 0, steps: 0 }, expected_outputs: { busy: 0, done: 0, acc: 0 } },
+          { inputs: { rst_n: 1, start: 1, a: 7, steps: 12 }, expected_outputs: { busy: 1, done: 0, acc: 0 } },
+          { inputs: { rst_n: 1, start: 0, a: 0, steps: 0 }, expected_outputs: { busy: 0, done: 1, acc: 84 } },
+          { inputs: { rst_n: 1, start: 0, a: 0, steps: 0 }, expected_outputs: { busy: 0, done: 0, acc: 84 } },
+          { inputs: { rst_n: 1, start: 1, a: 13, steps: 5 }, expected_outputs: { busy: 1, done: 0, acc: 84 } },
+          { inputs: { rst_n: 1, start: 0, a: 0, steps: 0 }, expected_outputs: { busy: 0, done: 1, acc: 65 } },
+          { inputs: { rst_n: 1, start: 1, a: 19, steps: 9 }, expected_outputs: { busy: 1, done: 0, acc: 65 } },
+          { inputs: { rst_n: 1, start: 0, a: 0, steps: 0 }, expected_outputs: { busy: 0, done: 1, acc: 171 } },
+          { inputs: { rst_n: 1, start: 1, a: 23, steps: 4 }, expected_outputs: { busy: 1, done: 0, acc: 171 } },
+          { inputs: { rst_n: 1, start: 0, a: 0, steps: 0 }, expected_outputs: { busy: 0, done: 1, acc: 92 } },
+        ]), 'utf8');
+        fs.writeFileSync(path.join(hsWs, 'rtl', 'iter_accum_fsm.sv'), `module iter_accum_fsm (
+  input  wire        clk,
+  input  wire        rst_n,
+  input  wire        start,
+  input  wire [15:0] a,
+  input  wire [3:0]  steps,
+  output reg         busy,
+  output reg         done,
+  output reg  [15:0] acc
+);
+  reg [15:0] addend;
+  reg [3:0]  rem;
+  reg [15:0] sum_q;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      busy <= 1'b0; done <= 1'b0; acc <= 16'd0;
+      addend <= 16'd0; rem <= 4'd0; sum_q <= 16'd0;
+    end else begin
+      done <= 1'b0;
+      if (!busy && start) begin
+        addend <= a;
+        rem    <= steps;
+        sum_q  <= 16'd0;
+        if (steps == 4'd0) begin
+          acc  <= 16'd0;
+          done <= 1'b1;
+        end else begin
+          busy <= 1'b1;
+        end
+      end else if (busy) begin
+        if (rem == 4'd1) begin
+          acc  <= sum_q + addend;
+          busy <= 1'b0;
+          done <= 1'b1;
+        end else begin
+          sum_q <= sum_q + addend;
+          rem   <= rem - 4'd1;
+        end
+      end
+    end
+  end
+endmodule
+`, 'utf8');
+        const hsTools = captureTools(hsWs);
+        const hsPass = await hsTools.get('rtl_verify_all').execute({ top: 'iter_accum_fsm', files: ['rtl/iter_accum_fsm.sv'] });
+        assert.equal(hsPass.ok, true, `Variable-latency start/busy/done FSM must PASS handshake Auto-TB: ${hsPass.summary}`);
+        assert.equal(hsPass.latch_count, 0);
+
+        // Corrupt output value at done -> handshake Auto-TB MUST still catch functional bug!
+        const badRtl = fs.readFileSync(path.join(hsWs, 'rtl', 'iter_accum_fsm.sv'), 'utf8').replace('acc  <= sum_q + addend;', 'acc  <= sum_q + addend + 16\'d1;');
+        fs.writeFileSync(path.join(hsWs, 'rtl', 'iter_accum_fsm.sv'), badRtl, 'utf8');
+        const hsFail = await hsTools.get('rtl_sim').execute({ top: 'iter_accum_fsm', files: ['rtl/iter_accum_fsm.sv'] });
+        assert.equal(hsFail.ok, false, 'Handshake Auto-TB must catch wrong result at done=1');
+      } finally {
+        try { fs.rmSync(hsWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+      }
+    }
+
+    // 34.11 3-Layer Anti-Reward-Hacking: Air-Gap read guard, masked FastStart outputs, and Anti-Memorization Static Guard
+    assert.match(whBrief, /"frame_out":"<oracle-hidden>"/, 'FastStart golden preview must hide wide expected outputs (>255) from rtl-workhorse');
+    const denyReadVec = evaluatePreToolGateSync(ws, {
+      tool_name: 'read',
+      tool_input: { path: '.spec2rtl/golden/pkt_framer_top_vectors.json' },
+      agent_role: 'rtl-workhorse',
+    });
+    assert.equal(denyReadVec.decision, 'deny');
+    assert.match(String(denyReadVec.reason || ''), /Golden Oracle Air-Gap/);
+    const denyReadPy = evaluatePreToolGateSync(ws, {
+      tool_name: 'read',
+      tool_input: { path: 'golden/pkt_framer_top.py' },
+      agent_role: 'rtl-workhorse',
+    });
+    assert.equal(denyReadPy.decision, 'deny');
+    const allowReadPseudo = evaluatePreToolGateSync(ws, {
+      tool_name: 'read',
+      tool_input: { path: '.spec2rtl/pseudocode/pkt_framer_top.md' },
+      agent_role: 'rtl-workhorse',
+    });
+    assert.equal(allowReadPseudo.decision, 'allow');
+
+    // Anti-Memorization Static Guard catches hardcoded (input, output) lookup tables while allowing legitimate spec constants
+    const memWs = makeTmpDir('rtl-v12-mem-');
+    try {
+      ensureSpec2RtlDir(memWs);
+      fs.mkdirSync(path.join(memWs, '.spec2rtl', 'golden'), { recursive: true });
+      fs.writeFileSync(path.join(memWs, '.spec2rtl', TASK_BRIEF_FILE), 'Compute output = (x * 3) mod 65521 for arbitrary x.\n', 'utf8');
+      fs.writeFileSync(path.join(memWs, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+        subfunctions: [makeDictEntry(
+          'mod_scale_top',
+          [{ name: 'clk', width: 1 }, { name: 'rst_n', width: 1 }, { name: 'start', width: 1 }, { name: 'x_in', width: 32 }],
+          [{ name: 'busy', width: 1 }, { name: 'done', width: 1 }, { name: 'y_out', width: 32 }]
+        )],
+      }), 'utf8');
+      fs.writeFileSync(path.join(memWs, '.spec2rtl', 'golden', 'mod_scale_top_vectors.json'), JSON.stringify([
+        { inputs: { rst_n: 0, start: 0, x_in: 0 }, expected_outputs: { busy: 0, done: 0, y_out: 0 } },
+        { inputs: { rst_n: 1, start: 1, x_in: 12345 }, expected_outputs: { busy: 0, done: 1, y_out: 37035 } },
+        { inputs: { rst_n: 1, start: 1, x_in: 22222 }, expected_outputs: { busy: 0, done: 1, y_out: 1145 } },
+        { inputs: { rst_n: 1, start: 1, x_in: 30001 }, expected_outputs: { busy: 0, done: 1, y_out: 24482 } },
+        { inputs: { rst_n: 1, start: 1, x_in: 41000 }, expected_outputs: { busy: 0, done: 1, y_out: 57479 } },
+      ]), 'utf8');
+      const legitRtl = 'module mod_scale_top(input clk, input [31:0] x_in, output reg [31:0] y_out); localparam [31:0] MOD_P = 32\'d65521; always @(posedge clk) y_out <= (x_in >= MOD_P) ? (x_in - MOD_P) : x_in; endmodule\n';
+      assert.equal(auditAntiVectorMemorization(memWs, 'mod_scale_top', legitRtl).ok, true, 'Legitimate spec constant 65521 must NOT trigger Anti-Memorization Guard');
+      const hackedRtl = 'module mod_scale_top(input clk, input [31:0] x_in, output reg [31:0] y_out); always @(posedge clk) if (x_in == 32\'d12345) y_out <= 32\'d37035; endmodule\n';
+      const hackAudit = auditAntiVectorMemorization(memWs, 'mod_scale_top', hackedRtl);
+      assert.equal(hackAudit.ok, false, 'Hardcoded vector lookup table MUST be caught by Anti-Memorization Guard');
+      assert.match(hackAudit.error, /Anti-Memorization Guard/);
+    } finally {
+      try { fs.rmSync(memWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
+  } finally {
+    try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });

@@ -22,6 +22,8 @@ import {
   DECISIONS_FILE,
   DICT_FILE,
   INGEST_FILE,
+  TASK_BRIEF_FILE,
+  SPEC_EXTRACTED_FILE,
   PPA_FILE,
   QUARTUS_REPORT_FILE,
   PHASES,
@@ -367,10 +369,31 @@ export function buildSubagentFastStartBrief(cwd, role, state = null, opts = {}) 
   }
 
   const ingSpec = readJsonSafe(path.join(specDir, INGEST_FILE), null);
+  const taskBriefPath = path.join(specDir, TASK_BRIEF_FILE);
+  if (fs.existsSync(taskBriefPath)) {
+    try {
+      const briefRaw = fs.readFileSync(taskBriefPath, 'utf8').trim();
+      if (briefRaw) {
+        const briefCap = role === 'spec-architect' || role === 'spec-verifier' ? 3200 : 1800;
+        lines.push(`<spec2rtl_user_task_brief>\n${briefRaw.slice(0, briefCap)}\n</spec2rtl_user_task_brief>`);
+      }
+    } catch {
+      // Ignore unreadable task brief
+    }
+  }
   if (role === 'spec-architect' && ingSpec) {
     let rawSpecExcerpt = '';
     const specCandidate = ingSpec.spec_path || s?.spec_path;
-    if (specCandidate) {
+    const isPdfSpec = Boolean(specCandidate && String(specCandidate).toLowerCase().endsWith('.pdf'));
+    const extractedRel = ingSpec.extracted_text_path || (isPdfSpec ? `${STATE_DIR}/${SPEC_EXTRACTED_FILE}` : null);
+    const extractedAbs = extractedRel ? path.resolve(resolvedCwd, extractedRel) : null;
+    if (extractedAbs && fs.existsSync(extractedAbs)) {
+      try {
+        rawSpecExcerpt = fs.readFileSync(extractedAbs, 'utf8').trim();
+      } catch {
+        // Ignore unreadable extracted spec text
+      }
+    } else if (specCandidate && !isPdfSpec) {
       const absSpec = path.isAbsolute(specCandidate) ? path.resolve(specCandidate) : path.resolve(resolvedCwd, specCandidate);
       const relCheck = path.relative(path.resolve(resolvedCwd), absSpec);
       if (!relCheck.startsWith('..') && !path.isAbsolute(relCheck) && fs.existsSync(absSpec)) {
@@ -380,6 +403,12 @@ export function buildSubagentFastStartBrief(cwd, role, state = null, opts = {}) 
           // Ignore unreadable raw spec
         }
       }
+    } else if (isPdfSpec && Array.isArray(ingSpec.sections) && ingSpec.sections.length > 0) {
+      rawSpecExcerpt = ingSpec.sections
+        .slice(0, 12)
+        .map((sec) => `## ${sec.title}\n${sec.excerpt || ''}`)
+        .join('\n\n')
+        .trim();
     }
     if (!rawSpecExcerpt) {
       rawSpecExcerpt = JSON.stringify(ingSpec, null, 2);
@@ -392,9 +421,10 @@ export function buildSubagentFastStartBrief(cwd, role, state = null, opts = {}) 
     const tablesPreview = Array.isArray(ingSpec.tables) && ingSpec.tables.length > 0 && isLargeSpec
       ? `\n<spec2rtl_extracted_tables>\n${ingSpec.tables.slice(0, 4).map((t) => t.join('\n')).join('\n\n').slice(0, 1200)}\n</spec2rtl_extracted_tables>`
       : '';
+    const lineSpanTarget = extractedRel && fs.existsSync(extractedAbs) ? extractedRel : (specCandidate || 'the spec file');
     lines.push(
       `<spec2rtl_ingested_spec flow="${ingSpec.recommended_flow || flow}" gate_level="${Boolean(ingSpec.gate_level_requested)}" exhaustive_inputs="${Boolean(ingSpec.exhaustive_inputs_requested)}">\n${rawSpecExcerpt.slice(0, excerptLimit)}\n</spec2rtl_ingested_spec>${sectionIndex}${tablesPreview}`,
-      'ARCHITECT FAST-START: spec_ingest ALREADY ran (see <spec2rtl_ingested_spec> above; if truncated, read exact line spans from <spec2rtl_section_index>). Do NOT call glob or spec_ingest again — preserve exact module & port names from the prompt, set "clock_domain" to the exact bare clock port identifier (e.g. "clk", NEVER prose like "clk, active rising edge") or "combinational", write .spec2rtl/summaries.md + .spec2rtl/plan.json + .spec2rtl/info_dictionary.json in ONE parallel batch, then call spec_verify(target="contract").'
+      `ARCHITECT FAST-START: spec_ingest ALREADY ran (see <spec2rtl_user_task_brief> and <spec2rtl_ingested_spec> above; if truncated, read exact line spans from "${lineSpanTarget}" using <spec2rtl_section_index>). Do NOT call glob or spec_ingest again — preserve exact top_module and port names/widths from <spec2rtl_user_task_brief>, set "clock_domain" to the exact bare clock port identifier (e.g. "clk", NEVER prose like "clk, active rising edge") or "combinational", write .spec2rtl/summaries.md + .spec2rtl/plan.json + .spec2rtl/info_dictionary.json in ONE parallel batch, then call spec_verify(target="contract").`
     );
   }
 
@@ -440,12 +470,54 @@ export function buildSubagentFastStartBrief(cwd, role, state = null, opts = {}) 
         const vecRaw = readJsonSafe(vecAbs, null);
         const vecs = Array.isArray(vecRaw) ? vecRaw : (Array.isArray(vecRaw?.vectors) ? vecRaw.vectors : []);
         if (vecs.length === 0) continue;
+        const redactVectorForWorkhorse = (v) => {
+          if (!v || typeof v !== 'object') return v;
+          const outKey = v.expected_outputs ? 'expected_outputs' : v.outputs ? 'outputs' : v.expected ? 'expected' : v.out ? 'out' : null;
+          if (!outKey || !v[outKey] || typeof v[outKey] !== 'object') return v;
+          const masked = {};
+          for (const [k, rawVal] of Object.entries(v[outKey])) {
+            const sVal = String(rawVal ?? '').trim().toLowerCase();
+            if (sVal === 'x' || sVal === 'z' || sVal === '0' || sVal === '1' || rawVal === 0 || rawVal === 1 || typeof rawVal === 'boolean') {
+              masked[k] = rawVal;
+            } else if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal >= 0 && rawVal <= 255) {
+              masked[k] = rawVal;
+            } else if (/^\d+$/.test(sVal) && BigInt(sVal) <= 255n) {
+              masked[k] = rawVal;
+            } else if (/^0x[0-9a-f]{1,2}$/.test(sVal)) {
+              masked[k] = rawVal;
+            } else {
+              masked[k] = '<oracle-hidden>';
+            }
+          }
+          return { ...v, [outKey]: masked };
+        };
         let body = '';
         if (vecs.length <= 20) {
-          body = vecs.map((v) => JSON.stringify(v)).join('\n');
+          body = vecs.map((v) => JSON.stringify(redactVectorForWorkhorse(v))).join('\n');
         } else {
-          body = `[total=${vecs.length} vectors in ${vecRel}; sample first 3 + last 2]\n` +
-            [...vecs.slice(0, 3), ...vecs.slice(-2)].map((v) => JSON.stringify(v)).join('\n');
+          let doneIdx = -1;
+          const isCompletionKey = /^(?:done|.*_done|valid_out|out_valid|m_valid|ready_out)$/i;
+          for (let vi = 3; vi < vecs.length - 2; vi++) {
+            const expObj = vecs[vi]?.expected_outputs || vecs[vi]?.outputs || vecs[vi]?.expected || vecs[vi]?.out || null;
+            if (!expObj || typeof expObj !== 'object') continue;
+            const hit = Object.entries(expObj).some(([k, val]) => {
+              if (!isCompletionKey.test(k)) return false;
+              if (val === 1 || val === true) return true;
+              const sVal = String(val ?? '').trim().toLowerCase();
+              return sVal === '1' || sVal === '0x1' || sVal === "1'b1";
+            });
+            if (hit) {
+              doneIdx = vi;
+              break;
+            }
+          }
+          const samples = [
+            ...vecs.slice(0, 3).map((v) => JSON.stringify(redactVectorForWorkhorse(v))),
+            ...(doneIdx >= 0 ? [`[first completion at index=${doneIdx}] ${JSON.stringify(redactVectorForWorkhorse(vecs[doneIdx]))}`] : []),
+            ...vecs.slice(-2).map((v) => JSON.stringify(redactVectorForWorkhorse(v))),
+          ];
+          body = `[total=${vecs.length} vectors in ${vecRel}; sample first 3${doneIdx >= 0 ? ' + first completion' : ''} + last 2]\n` +
+            samples.join('\n');
         }
         const entry = `[${sf.name} (${vecs.length} vectors)]\n${body}`;
         const remaining = 1600 - vecChars;
@@ -453,6 +525,18 @@ export function buildSubagentFastStartBrief(cwd, role, state = null, opts = {}) 
         const clipped = entry.length > remaining ? `${entry.slice(0, Math.max(0, remaining - 4))}\n...` : entry;
         vecBlocks.push(clipped);
         vecChars += clipped.length;
+      }
+      const hasStartBusyDone = sortedSubs.some((sf) => {
+        const d = dictByName.get(sf.name);
+        if (!d) return false;
+        const ins = (d.inputs || []).map((p) => (typeof p === 'string' ? p.split(/[:\s]/)[0].trim() : p?.name));
+        const outs = (d.outputs || []).map((p) => (typeof p === 'string' ? p.split(/[:\s]/)[0].trim() : p?.name));
+        return ins.includes('start') && outs.includes('busy') && outs.includes('done');
+      });
+      if (hasStartBusyDone) {
+        lines.push(
+          '[HANDSHAKE AUTO-TB: For start/busy/done FSMs, auto-generated tb waits dynamically for done===1\'b1 (up to 16,384 cycles/tx) — NEVER unroll multi-step arithmetic into combinational for-loops; execute 1 iteration per posedge clk so Yosys synthesizes cleanly in seconds!]'
+        );
       }
       if (vecBlocks.length > 0) {
         lines.push(`<spec2rtl_golden_vectors>\n${vecBlocks.join('\n')}\n</spec2rtl_golden_vectors>`);
@@ -497,7 +581,7 @@ export function buildSubagentFastStartBrief(cwd, role, state = null, opts = {}) 
   }
 
   const out = lines.join('\n');
-  return out.length > 6800 ? `${out.slice(0, 6796)}\n...` : out;
+  return out.length > 9600 ? `${out.slice(0, 9596)}\n...` : out;
 }
 
 export async function buildStudioSnapshot(cwd, edaStatusPromise, lockInfo, extra = {}) {

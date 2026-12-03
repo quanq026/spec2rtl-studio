@@ -13,9 +13,11 @@ import {
   STATE_DIR,
   DICT_FILE,
   INGEST_FILE,
+  SPEC_EXTRACTED_FILE,
   PLAN_FILE,
   QUARTUS_REPORT_FILE,
   TARGET_FLOWS,
+  ensureSpec2RtlDir,
   atomicWriteFileSync,
   readJsonSafe,
   loadState,
@@ -30,6 +32,7 @@ import {
   matchSubfunctionForPath,
   isModuleGateLevelOnly,
   auditGateLevelVerilog,
+  auditAntiVectorMemorization,
   normalizeRelPath,
   normalizeDictionaryEntries,
 } from '../core/engine.mjs';
@@ -42,7 +45,7 @@ import {
   parseQuartusMapReport,
   verifyQuartusSimVcdOutputs,
 } from '../core/quartus-project.mjs';
-import { inspectVcdDelta, compareCycles4State, generateGoldenVerilogTestbench } from '../core/vcd-and-cycles.mjs';
+import { inspectVcdDelta, compareCycles4State, generateGoldenVerilogTestbench, parseJsonPreservingLargeInts } from '../core/vcd-and-cycles.mjs';
 import { retrieveHardwarePatterns, formatRagContextBlock } from '../rag/rag-corpus.mjs';
 import { runEdaCommand, resolveEdaTool, resolvePythonTestRunner, parseYosysStatOutput, winPathToWsl } from './eda-runner.mjs';
 
@@ -220,6 +223,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
         }
 
         let rawText = '';
+        let extractedTextPath = null;
         if (abs.toLowerCase().endsWith('.pdf')) {
           const pyCode = [
             'import sys, pypdf',
@@ -251,21 +255,28 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
             };
           }
           rawText = pyRes.stdout;
+          ensureSpec2RtlDir(cwd);
+          extractedTextPath = `${STATE_DIR}/${SPEC_EXTRACTED_FILE}`;
+          atomicWriteFileSync(path.join(cwd, STATE_DIR, SPEC_EXTRACTED_FILE), rawText);
         } else {
           rawText = fs.readFileSync(abs, 'utf8');
         }
 
         const rel = normalizeRelPath(cwd, abs);
-        const ingested = ingestSpecText(cwd, rel, rawText);
+        const ingested = ingestSpecText(cwd, rel, rawText, { extractedTextPath });
+        const extractedHint = extractedTextPath
+          ? ` Extracted full text -> ${extractedTextPath} (use read/grep on ${extractedTextPath} for exact section spans, tables, and test vectors).`
+          : '';
         return {
           ok: true,
           spec_path: rel,
+          extracted_text_path: extractedTextPath,
           char_count: ingested.char_count,
           table_count: ingested.table_count,
           width_signals_count: ingested.width_signals.length,
           clock_signals: ingested.clock_signals,
           reset_hints: ingested.reset_hints,
-          summary: `Stage 0 Ingested "${rel}": ${ingested.headings.length} sections, ${ingested.table_count} tables, ${ingested.width_signals.length} bit-width signals, clocks=[${ingested.clock_signals.join(',')}], reset=[${ingested.reset_hints.join(',')}]. Saved .spec2rtl/ingested_spec.json.`,
+          summary: `Stage 0 Ingested "${rel}": ${ingested.headings.length} sections, ${ingested.table_count} tables, ${ingested.width_signals.length} bit-width signals, clocks=[${ingested.clock_signals.join(',')}], reset=[${ingested.reset_hints.join(',')}]. Saved .spec2rtl/ingested_spec.json.${extractedHint}`,
         };
       },
     })
@@ -650,6 +661,24 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
         }
 
         const goldenSpec = targetMod && designFiles.length > 0 ? loadModuleGoldenSpec(cwd, targetMod) : null;
+        if (goldenSpec) {
+          for (const df of designFiles) {
+            const absDf = path.isAbsolute(df) ? df : path.resolve(cwd, df);
+            if (!fs.existsSync(absDf)) continue;
+            const memAudit = auditAntiVectorMemorization(cwd, goldenSpec.top, fs.readFileSync(absDf, 'utf8'));
+            if (!memAudit.ok) {
+              return {
+                ok: false,
+                available: true,
+                stage: 'anti_memorization',
+                backend: 'guard',
+                exitCode: 2,
+                generated_tb: null,
+                summary: memAudit.error,
+              };
+            }
+          }
+        }
         let generatedTbRel = null;
         let freshlyWrittenAutoTb = false;
         if (tbFiles.length === 0 && goldenSpec) {
@@ -897,14 +926,39 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           return `"${p.replace(/"/g, '\\"')}"`;
         });
         const readCmds = mappedFiles.map((f) => `read_verilog -sv ${f}`).join('; ');
-        const script = `${readCmds}; hierarchy -check -top ${args.top}; proc; opt; stat`;
+        const script = `${readCmds}; hierarchy -check -top ${args.top}; proc; opt; memory; opt; stat`;
 
-        const res = await runEdaCommand('yosys', ['-p', script], { cwd, timeoutMs: 30000, signal: exec?.signal });
+        const res = await runEdaCommand('yosys', ['-p', script], { cwd, timeoutMs: 60000, signal: exec?.signal });
         const rawYosysOut = [res.stdout, res.stderr].filter(Boolean).join('\n');
         const stats = parseYosysStatOutput(rawYosysOut);
         const latchFree = res.ok && stats.latch_count === 0;
         const yosysHints = [];
         if (!res.ok) {
+          let hasHeavyCombLoop = false;
+          for (const f of args.files) {
+            try {
+              const absF = path.isAbsolute(f) ? f : path.resolve(cwd, f);
+              if (fs.existsSync(absF)) {
+                const src = fs.readFileSync(absF, 'utf8')
+                  .replace(/\/\*[\s\S]*?\*\//g, ' ')
+                  .replace(/\/\/[^\r\n]*/g, ' ');
+                if (
+                  /\b(?:function|for)\b[\s\S]{0,1200}[/%]\s*[A-Za-z_\({]/.test(src) ||
+                  /\bfunction\b[\s\S]{0,1600}\bfor\s*\([\s\S]{0,400}(?:[*/%]|\b[A-Za-z_]\w*\s*\()/.test(src)
+                ) {
+                  hasHeavyCombLoop = true;
+                  break;
+                }
+              }
+            } catch {
+              // Ignore unreadable source file
+            }
+          }
+          if (res.killed || /timed?\s*out/i.test(rawYosysOut) || hasHeavyCombLoop) {
+            yosysHints.push(
+              '[Yosys Synthesis Hint] Synthesis timed out or failed elaborating heavy unrolled combinational loops! NEVER put multi-iteration arithmetic/inversion/scalar loops (for-loops with *, /, %, or nested functions) inside combinational Verilog functions — Yosys unrolls every nested call into massive gate trees. Instead, step loops across clock cycles inside always @(posedge clk) (1 shift/add/halving step per clock cycle; start/busy/done Auto-TB waits dynamically up to 16,384 cycles per transaction!).'
+            );
+          }
           if (/TOK_TYPEDEF/i.test(rawYosysOut)) {
             yosysHints.push('[Yosys 0.9 Hint] Replace `typedef enum` with sized `localparam [W-1:0]` state constants.');
           }
@@ -1086,7 +1140,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           : path.join(cwd, STATE_DIR, 'golden', `${top}_vectors.json`);
         if (fs.existsSync(defaultVec)) {
           try {
-            const vecRaw = JSON.parse(fs.readFileSync(defaultVec, 'utf8'));
+            const vecRaw = parseJsonPreservingLargeInts(fs.readFileSync(defaultVec, 'utf8'));
             loadedVectors = (Array.isArray(vecRaw) ? vecRaw : vecRaw?.vectors || []).map((v) =>
               v && typeof v === 'object' ? { ...v, inputs: v.inputs || v.in || undefined } : v
             );

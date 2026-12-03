@@ -135,7 +135,7 @@ export const DECISION_CRITERIA = Object.freeze({
   },
 });
 
-const SPEC_CONFLICT_RE = /\b(spec(?:\.md)?|info_dictionary|contradict\w*|impossib\w*|discrepanc\w*|conflict\w*|ambig\w*|silent on)\b/i;
+const SPEC_CONFLICT_RE = /\b(contradict\w*|impossib\w*|discrepanc\w*|mutually\s+exclusive|conflict\w*\s+with\s+spec|spec\s+conflict\w*|ambig\w+\s+spec|silent\s+on\s+required)\b/i;
 
 /**
  * Extract unambiguous deterministic hardware/EDA gate triggers from tool logs.
@@ -143,8 +143,8 @@ const SPEC_CONFLICT_RE = /\b(spec(?:\.md)?|info_dictionary|contradict\w*|impossi
 export function detectDeterministicGates({ stage = '', logText = '', latchCount = 0 } = {}) {
   const txt = `${stage}\n${logText}`;
   const hasLatch = Number(latchCount) > 0 || /\$dlatch\b|latch inferred for signal|inferred latch/i.test(txt);
-  const hasSyntax = /(?:error:\s*syntax error|unexpected\s+tok_|unable to bind wire\/reg|cannot synthesize|non-synthesizable|%Error-(?:TIMESCALEMOD|STMTDLY|PROCASSWIRE|ASSIGNIN|MODDUP|PINMISSING|IMPLICIT|BLKANDNBLK|UNDRIVEN|MULTIDRIVEN)\b|%Warning-(?:MULTITOP|BLKSEQ|COMBDLY|IMPLICIT|PINMISSING|CASEINCOMPLETE)\b|Exiting due to \d+ warning|Module\s+[`\\'\w]+\s+referenced in module[\s\S]{0,80}is not part of the design|Unknown module type|instantiates undefined entity|Gate-Level Structural Guard)/i.test(txt);
-  const hasWidthLint = /%Warning-WIDTH(?:TRUNC|EXPAND)\b/i.test(txt);
+  const hasSyntax = /(?:error:\s*syntax error|unexpected\s+tok_|unable to bind wire\/reg|cannot synthesize|non-synthesizable|%Error-(?:TIMESCALEMOD|STMTDLY|PROCASSWIRE|ASSIGNIN|MODDUP|PINMISSING|IMPLICIT|BLKANDNBLK|UNDRIVEN|MULTIDRIVEN)\b|%Warning-(?:MULTITOP|BLKSEQ|COMBDLY|IMPLICIT|PINMISSING|CASEINCOMPLETE|UNUSED|UNDRIVEN|UNOPTFLAT|UNOPT|UNSIGNED|CASEX|CASEOVERLAP|ALWCOMBORDER|LATCH)\b|Exiting due to \d+ warning(?:\(s\))?|Module\s+[`\\'\w]+\s+referenced in module[\s\S]{0,80}is not part of the design|Unknown module type|instantiates undefined entity|Gate-Level Structural Guard)/i.test(txt);
+  const hasWidthLint = /%Warning-WIDTH(?:TRUNC|EXPAND)?\b/i.test(txt);
   const hasXProp = /Post-synthesis output is X\/Z|\bgot=[01xz]*[xz][01xz]*\b/i.test(txt);
   const hasSimFail = /\$fatal\b|\b(?:simulation\s+)?fail(?:ed)?\b[^\n]*(?:cycle|exp|got|mismatch|timeout|sec-|reset)|tb_fail\s*=\s*1|\bsim=false\b|Quartus Post-Synth VCD Mismatch/i.test(txt);
   const flags = [];
@@ -171,7 +171,7 @@ function buildFastPathProbs(choices, winner, winnerProb = 0.99) {
 }
 
 function hasSpecConflictCueInPayload(payload = {}) {
-  return SPEC_CONFLICT_RE.test(`${payload.auditNotes || ''} ${payload.contractSummary || ''} ${payload.logText || ''}`);
+  return SPEC_CONFLICT_RE.test(`${payload.auditNotes || ''} ${payload.logText || ''}`);
 }
 
 function summarizeContextForExternalDecision(kind, payload = {}) {
@@ -738,8 +738,13 @@ export function decideComputeAllocation({
     target = failures >= 1 ? COMPUTE_TIERS.economy_medium : COMPUTE_TIERS.economy_low;
     reason = failures >= 1 ? 'lightweight_stage_retry' : 'lightweight_stage_worker';
   } else if (r === 'spec-architect') {
-    target = failures >= 1 ? COMPUTE_TIERS.workhorse_high : COMPUTE_TIERS.economy_medium;
-    reason = failures >= 1 ? 'stage1_contract_retry' : 'stage1_contract_architect';
+    const isLargeSpec = Number(ingestedSpec?.char_count || 0) >= 12000 || Number(ingestedSpec?.headings?.length || 0) >= 16;
+    target = failures >= 1 || isLargeSpec ? COMPUTE_TIERS.workhorse_high : COMPUTE_TIERS.economy_medium;
+    reason = failures >= 1
+      ? 'stage1_contract_retry'
+      : isLargeSpec
+        ? 'large_spec_contract_architect'
+        : 'stage1_contract_architect';
   } else if (r === 'python-golden-coder' || r === 'python-coder') {
     const allComb =
       subs.length > 0 &&
@@ -1059,11 +1064,21 @@ export function createDecisionRouter(options = {}) {
       return { probs: buildFastPathProbs(D3_CHOICES, 'choice_4_human', 0.97) };
     }
     if (
-      !hasUpstream &&
       ['inferred_latch', 'syntax_unsynthesizable', 'bitwidth_truncation'].includes(input.failureCategory) &&
       !hasSpecConflictCue
     ) {
-      return { probs: buildFastPathProbs(D3_CHOICES, 'choice_3_current', 0.97) };
+      if (!hasUpstream) {
+        return { probs: buildFastPathProbs(D3_CHOICES, 'choice_3_current', 0.97) };
+      }
+      const diagText = `${input.auditNotes || ''} ${input.logText || ''}`.toLowerCase();
+      const curName = String(input.subfn?.name || '').toLowerCase();
+      const callsList = (input.subfn?.calls || []).map((c) => String(c || '').toLowerCase()).filter(Boolean);
+      const namesUpstreamOnly =
+        callsList.some((c) => diagText.includes(`${c}.sv`) || diagText.includes(`${c}.v`)) &&
+        (!curName || (!diagText.includes(`${curName}.sv`) && !diagText.includes(`${curName}.v`)));
+      if (!namesUpstreamOnly) {
+        return { probs: buildFastPathProbs(D3_CHOICES, 'choice_3_current', 0.97) };
+      }
     }
     return null;
   }

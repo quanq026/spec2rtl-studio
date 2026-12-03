@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createDecisionRouter, DECISION_DRIVERS } from './decision-router.mjs';
 import { normalizeClockDomain } from './quartus-project.mjs';
-import { parseGoldenVectorBits } from './vcd-and-cycles.mjs';
+import { parseGoldenVectorBits, parseJsonPreservingLargeInts } from './vcd-and-cycles.mjs';
 
 export const STATE_DIR = '.spec2rtl';
 export const STATE_FILE = 'state.json';
@@ -22,12 +22,22 @@ export const PLAN_FILE = 'plan.json';
 export const DICT_FILE = 'info_dictionary.json';
 export const SUMMARIES_FILE = 'summaries.md';
 export const INGEST_FILE = 'ingested_spec.json';
+export const TASK_BRIEF_FILE = 'task_brief.md';
+export const SPEC_EXTRACTED_FILE = 'spec_extracted.txt';
 export const PPA_FILE = 'ppa_report.json';
 export const QUARTUS_REPORT_FILE = 'quartus_report.json';
 
 const NO_WORKSPACE_BANNER =
   '[RTL Studio — Not work in workspace]\n' +
   'No project workspace is attached (isolated scratchpad). Answer conceptual/Verilog/HLS/architecture questions or code snippet requests directly in chat without calling spec_ingest, spawning subagents, or writing files. Only write files or run EDA tools inside this scratchpad if the user explicitly asks to simulate or synthesize hardware.';
+
+export function getEffectiveMaxAutoRetries(state) {
+  const raw = Number(state?.reflection?.max_auto_retries || 4);
+  if (raw !== 4) return raw;
+  const subs = Array.isArray(state?.subfunctions) ? state.subfunctions : [];
+  const isComplex = subs.length >= 2 || subs.some((s) => s?.arch_profile && s.arch_profile !== 'comb_logic');
+  return isComplex ? 8 : 6;
+}
 
 export function isNoWorkspaceCwd(cwd) {
   return Boolean(cwd && /[\\/]\.dsh[\\/]no-workspace(?:[\\/]|$)/i.test(String(cwd)));
@@ -759,7 +769,7 @@ function extractLayoutTables(lines) {
 /**
  * Stage 0: Deterministic pre-ingestion of Markdown/text hardware specs into `.spec2rtl/ingested_spec.json`.
  */
-export function ingestSpecText(cwd, specPath, rawText) {
+export function ingestSpecText(cwd, specPath, rawText, options = {}) {
   ensureSpec2RtlDir(cwd);
   const text = String(rawText || '');
   const lines = text.split(/\r?\n/);
@@ -774,8 +784,9 @@ export function ingestSpecText(cwd, specPath, rawText) {
     const line = lines[idx];
     const lineNo = idx + 1;
     const trimmed = line.trim();
+    const isTocLeaderLine = /\.{3,}\s*\d+\s*$/.test(trimmed) || /\s(?:\.\s){3,}\d+\s*$/.test(trimmed);
     const hm = line.match(/^(#{1,4})\s+(.+)$/)
-      || (!trimmed.startsWith('|') && trimmed.match(/^(\d+(?:\.\d+)*)\.?\s+([A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9_(),/: -]{2,76})$/));
+      || (!trimmed.startsWith('|') && !isTocLeaderLine && trimmed.match(/^(\d+(?:\.\d+)*)\.?\s+([A-ZÀ-Ỹ][A-Za-zÀ-ỹ0-9_(),/: -]{2,76})$/));
     if (hm) {
       const level = line.startsWith('#') ? hm[1].length : Math.min(4, hm[1].split('.').length);
       const title = line.startsWith('#') ? hm[2].trim() : `${hm[1]} ${hm[2].trim()}`;
@@ -812,6 +823,12 @@ export function ingestSpecText(cwd, specPath, rawText) {
     }
   }
 
+  const boundedSections = sections.slice(0, 96).map((sec) =>
+    sections.length > 32 && sec.excerpt && sec.excerpt.length > 900
+      ? { ...sec, excerpt: sec.excerpt.slice(0, 900) }
+      : sec
+  );
+
   const widthSignals = [];
   const seenSig = new Set();
   for (const m of text.matchAll(/\b(?:input|output|inout|logic|reg|wire)?\s*\[(\d+):(\d+)\]\s*([A-Za-z_]\w*)/g)) {
@@ -838,13 +855,14 @@ export function ingestSpecText(cwd, specPath, rawText) {
 
   const summary = {
     spec_path: specPath,
+    extracted_text_path: options?.extractedTextPath || null,
     char_count: text.length,
     line_count: lines.length,
     headings,
-    sections: sections.slice(0, 32),
+    sections: boundedSections,
     table_count: tables.length,
     tables: tables.slice(0, 8),
-    width_signals: widthSignals.slice(0, 40),
+    width_signals: widthSignals.slice(0, 64),
     clock_signals: clockSignals,
     reset_hints: [...new Set(resetHints)],
     gate_level_requested: gateLevelRequested,
@@ -949,9 +967,49 @@ export function validatePlanFile(absPath) {
     const targetFlow = !Array.isArray(parsed) && typeof parsed.target_flow === 'string'
       ? resolveTargetFlow(parsed.target_flow)
       : undefined;
-    const topModule = !Array.isArray(parsed) && typeof parsed.top_module === 'string'
+    const explicitTop = !Array.isArray(parsed) && typeof parsed.top_module === 'string'
       ? parsed.top_module.trim()
-      : names[names.length - 1];
+      : '';
+    if (explicitTop && !seen.has(explicitTop)) {
+      return { ok: false, error: `top_module "${explicitTop}" is not listed in "subfunctions".` };
+    }
+    const topModule = explicitTop || names[names.length - 1];
+    const standaloneList = !Array.isArray(parsed) && Array.isArray(parsed.standalone_designs)
+      ? parsed.standalone_designs.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+
+    // 3. Enforce connected hierarchy & coarse decomposition cap when not declaring standalone deliverables
+    if (standaloneList.length === 0) {
+      if (entries.length > 6) {
+        return {
+          ok: false,
+          error: `Over-fragmented plan.json (${entries.length} subfunctions without standalone_designs; max 6): keep hierarchical RTL decompositions coarse (1-4 synthesizable modules) by folding small combinational helpers/MUXes/arithmetic steps into their parent datapath or controller.`,
+        };
+      }
+      const requireConnected =
+        (targetFlow !== TARGET_FLOWS.QUARTUS_CYCLONE2 && entries.length >= 2) ||
+        entries.length >= 3;
+      if (requireConnected && byName.has(topModule)) {
+        const reachable = new Set([topModule]);
+        const bfs = [topModule];
+        while (bfs.length > 0) {
+          const cur = bfs.shift();
+          for (const dep of byName.get(cur)?.calls || []) {
+            if (!reachable.has(dep)) {
+              reachable.add(dep);
+              bfs.push(dep);
+            }
+          }
+        }
+        const orphans = entries.map((e) => e.name).filter((n) => !reachable.has(n));
+        if (orphans.length > 0) {
+          return {
+            ok: false,
+            error: `Disconnected DAG in plan.json: sub-function(s) [${orphans.join(', ')}] are not reachable from top_module "${topModule}" via "calls" (and "standalone_designs" is not set). Either wire submodules into "${topModule}.calls", fold internal helpers into "${topModule}", or list independent deliverables in "standalone_designs".`,
+          };
+        }
+      }
+    }
 
     return { ok: true, names, entries, targetFlow, topModule };
   } catch (err) {
@@ -1129,6 +1187,64 @@ function verifySinglePseudocode(dir, dictRes, subfunctionName) {
 }
 
 /**
+ * Extract explicit ANSI Verilog/SystemVerilog `module <Name> (...)` port signatures from prose/markdown text.
+ * Purely syntactic & domain-agnostic: ignores non-ANSI headers without input/output directions.
+ */
+export function extractVerilogModuleSignatures(text) {
+  const cleaned = String(text || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\r\n]*/g, ' ');
+  const signatures = [];
+  const modRe = /\bmodule\s+([A-Za-z_]\w*)\s*(?:#\s*\([\s\S]*?\)\s*)?\(([\s\S]*?)\)\s*;/g;
+  let m;
+  while ((m = modRe.exec(cleaned)) !== null) {
+    const modName = m[1];
+    const body = m[2];
+    if (!/\b(?:input|output|inout)\b/.test(body)) continue;
+    const ports = [];
+    const seenPort = new Set();
+    const parts = body.split(',');
+    let curDir = null;
+    let curWidth = 1;
+    for (const rawPart of parts) {
+      let part = rawPart.trim();
+      if (!part) continue;
+      // Strip optional default value assignment (e.g. `= 0`)
+      part = part.replace(/\s*=\s*[\s\S]*$/, '').trim();
+      const dirMatch = part.match(/^\b(input|output|inout)\b(.*)$/s);
+      if (dirMatch) {
+        curDir = dirMatch[1];
+        part = dirMatch[2].trim();
+        // Strip optional net/variable/signed keywords
+        part = part.replace(/^(?:(?:wire|reg|logic|var|signed|unsigned|bit|tri)\b\s*)+/, '').trim();
+        const dimMatch = part.match(/^\[\s*([^\]:]+?)\s*:\s*([^\]]+?)\s*\]\s*(.*)$/s);
+        if (dimMatch) {
+          const hiStr = dimMatch[1].trim();
+          const loStr = dimMatch[2].trim();
+          curWidth = /^\d+$/.test(hiStr) && /^\d+$/.test(loStr)
+            ? Math.abs(Number(hiStr) - Number(loStr)) + 1
+            : null;
+          part = dimMatch[3].trim();
+        } else {
+          curWidth = 1;
+        }
+      }
+      if (!curDir) continue;
+      // Strip any trailing unpacked dimensions if present, grab the port identifier
+      const idMatch = part.match(/^([A-Za-z_]\w*)$/);
+      if (idMatch && !seenPort.has(idMatch[1])) {
+        seenPort.add(idMatch[1]);
+        ports.push({ name: idMatch[1], dir: curDir, width: curWidth });
+      }
+    }
+    if (ports.length > 0) {
+      signatures.push({ name: modName, ports });
+    }
+  }
+  return signatures;
+}
+
+/**
  * Stage 1 Propose-and-Verify Checker (`spec_verify`): verifies Stage 1 contract OR Stage 2.1 pseudocode (single or batch).
  */
 export function verifySpecContractOrPseudocode(cwd, mode = 'contract', subfunctionName = null) {
@@ -1193,6 +1309,101 @@ export function verifySpecContractOrPseudocode(cwd, mode = 'contract', subfuncti
   const dictRes = validateHardwareDictionaryFile(path.join(dir, DICT_FILE), planRes.names);
   if (!dictRes.ok) return { ok: false, error: `info_dictionary.json failed: ${dictRes.error}` };
 
+  // Degenerate Submodule Interface Guard: called submodules must expose >= 1 non-clock/non-reset input port
+  const calledSubmodules = new Set(planRes.entries.flatMap((e) => e.calls || []));
+  for (const entry of dictRes.entries) {
+    if (!calledSubmodules.has(entry.name)) continue;
+    const clkName = String(entry.clock_domain || '').trim();
+    const inNames = (Array.isArray(entry.inputs) ? entry.inputs : [])
+      .map((p) => (typeof p === 'string' ? p.split(/[:\s]/)[0].trim() : String(p?.name || '').trim()))
+      .filter(Boolean);
+    const dataOrCtrlInputs = inNames.filter(
+      (nm) =>
+        nm !== clkName &&
+        !/^(?:clk|clock|i_clk|clk_i|clk_sys|aclk|pclk|rst|rst_n|reset|reset_n|aresetn|s_rst|s_rst_n)$/i.test(nm)
+    );
+    if (dataOrCtrlInputs.length === 0) {
+      return {
+        ok: false,
+        error: `Degenerate Submodule Interface on "${entry.name}": called submodule declares only clock/reset inputs ([${inNames.join(', ')}]) with zero data or control input ports, so its parent cannot pass operands or commands. Declare complete operand/handshake ports on "${entry.name}" or merge it into "${planRes.topModule}".`,
+      };
+    }
+  }
+
+  // Deterministic Contract Pinout Conservation Guard against verbatim user task brief
+  const briefPath = path.join(dir, TASK_BRIEF_FILE);
+  if (fs.existsSync(briefPath)) {
+    try {
+      const briefText = fs.readFileSync(briefPath, 'utf8');
+      const sigs = extractVerilogModuleSignatures(briefText);
+      if (sigs.length === 1) {
+        const expected = sigs[0];
+        if (planRes.topModule !== expected.name || !planRes.names.includes(expected.name)) {
+          return {
+            ok: false,
+            error: `Contract Drift Guard: User task brief explicitly specifies module "${expected.name}", but plan.json declared top_module="${planRes.topModule}" (subfunctions: [${planRes.names.join(', ')}]). Preserve exact top_module name "${expected.name}".`,
+          };
+        }
+      }
+      for (const sig of sigs) {
+        const dictEntry = dictRes.entries.find((e) => e.name === sig.name);
+        if (!dictEntry) {
+          if (sigs.length === 1) {
+            return {
+              ok: false,
+              error: `Contract Drift Guard: info_dictionary.json is missing required top module "${sig.name}" from user task brief.`,
+            };
+          }
+          continue;
+        }
+        const parseEntryPorts = (list, dir) => {
+          const map = new Map();
+          for (const p of Array.isArray(list) ? list : []) {
+            if (typeof p === 'string') {
+              const nm = p.split(/[:\s]/)[0].trim();
+              if (nm) map.set(nm, { dir, width: 1 });
+            } else if (p && typeof p === 'object' && p.name) {
+              map.set(String(p.name).trim(), { dir, width: Number(p.width) || 1 });
+            }
+          }
+          return map;
+        };
+        const inMap = parseEntryPorts(dictEntry.inputs, 'input');
+        const outMap = parseEntryPorts(dictEntry.outputs, 'output');
+        const allDeclared = new Map([...inMap, ...outMap]);
+        const expectedNames = new Set(sig.ports.map((p) => p.name));
+        const mismatches = [];
+
+        for (const ep of sig.ports) {
+          const actual = allDeclared.get(ep.name);
+          if (!actual) {
+            mismatches.push(`missing ${ep.dir} "${ep.name}"${ep.width ? `[${ep.width}b]` : ''}`);
+          } else {
+            if (ep.dir !== 'inout' && actual.dir !== ep.dir) {
+              mismatches.push(`port "${ep.name}" direction mismatch (expected ${ep.dir}, got ${actual.dir})`);
+            }
+            if (ep.width !== null && actual.width !== ep.width) {
+              mismatches.push(`port "${ep.name}" width mismatch (expected ${ep.width}b, got ${actual.width}b)`);
+            }
+          }
+        }
+        for (const actualName of allDeclared.keys()) {
+          if (!expectedNames.has(actualName)) {
+            mismatches.push(`unexpected extra port "${actualName}" not in explicit module signature`);
+          }
+        }
+        if (mismatches.length > 0) {
+          return {
+            ok: false,
+            error: `Contract Pinout Guard on "${sig.name}": info_dictionary.json ports do not match explicit Verilog module signature in user task brief (${mismatches.join('; ')}). Preserve exact port names, directions, and bit widths.`,
+          };
+        }
+      }
+    } catch {
+      // Non-fatal if task brief cannot be read
+    }
+  }
+
   return {
     ok: true,
     mode: 'contract',
@@ -1205,7 +1416,7 @@ export function verifySpecContractOrPseudocode(cwd, mode = 'contract', subfuncti
 export function readJsonSafe(absPath, fallback = null) {
   if (!absPath || !fs.existsSync(absPath)) return fallback;
   try {
-    return JSON.parse(fs.readFileSync(absPath, 'utf8'));
+    return parseJsonPreservingLargeInts(fs.readFileSync(absPath, 'utf8'));
   } catch {
     return fallback;
   }
@@ -1243,6 +1454,132 @@ export function auditGateLevelVerilog(sourceText, modName = 'module') {
   return { ok: true, violations: [] };
 }
 
+function extractBigIntLiteralsFromText(text) {
+  const cleaned = String(text || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\r\n]*/g, ' ');
+  const vals = new Set();
+  const addHex = (s) => {
+    const clean = String(s || '').replace(/_/g, '');
+    if (clean && /^[0-9a-fA-F]+$/.test(clean) && clean.length <= 256) {
+      try { vals.add(BigInt(`0x${clean}`)); } catch {}
+    }
+  };
+  const addDec = (s) => {
+    const clean = String(s || '').replace(/_/g, '');
+    if (clean && /^\d+$/.test(clean) && clean.length <= 320) {
+      try { vals.add(BigInt(clean)); } catch {}
+    }
+  };
+  for (const m of cleaned.matchAll(/\b\d+\s*'\s*s?[hH]\s*([0-9a-fA-F_]+)\b/g)) addHex(m[1]);
+  for (const m of cleaned.matchAll(/\b\d+\s*'\s*s?[dD]\s*([0-9_]+)\b/g)) addDec(m[1]);
+  for (const m of cleaned.matchAll(/\b0[xX]([0-9a-fA-F_]+)\b/g)) addHex(m[1]);
+  for (const m of cleaned.matchAll(/(?<![\w':])([1-9][0-9]{2,})(?![\w'])/g)) addDec(m[1]);
+  return vals;
+}
+
+function isTrivialHardwareLiteral(v) {
+  if (v <= 255n) return true;
+  if ((v & (v - 1n)) === 0n) return true; // power of 2 (e.g. 256, 512, 65536)
+  if ((v & (v + 1n)) === 0n) return true; // all-ones bitmask (e.g. 0xFFFF, 0xFFFFFFFF)
+  return false;
+}
+
+function parseVectorPortBigInt(raw, width) {
+  const bits = parseGoldenVectorBits(raw, width, { allowUnknown: false });
+  if (!bits) return null;
+  try {
+    return BigInt(`0b${bits}`);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Deterministic Anti-Memorization Static Guard: detects reward-hacking RTL that hardcodes
+ * non-spec test-vector input/output literals from `.spec2rtl/golden/<mod>_vectors.json`.
+ */
+export function auditAntiVectorMemorization(cwd, modName, rtlSourceText) {
+  if (!cwd || !modName || !rtlSourceText) return { ok: true };
+  const specDir = path.join(cwd, STATE_DIR);
+  const vecPath = path.join(specDir, 'golden', `${modName}_vectors.json`);
+  const dictPath = path.join(specDir, DICT_FILE);
+  if (!fs.existsSync(vecPath) || !fs.existsSync(dictPath)) return { ok: true };
+
+  const rawVec = readJsonSafe(vecPath, null);
+  const vectors = Array.isArray(rawVec) ? rawVec : Array.isArray(rawVec?.vectors) ? rawVec.vectors : [];
+  if (vectors.length === 0) return { ok: true };
+
+  const dictEntries = normalizeDictionaryEntries(readJsonSafe(dictPath, null));
+  const entry = dictEntries.find((e) => e.name === modName);
+  if (!entry) return { ok: true };
+
+  const toPortList = (arr) =>
+    (Array.isArray(arr) ? arr : [])
+      .map((p) => (typeof p === 'string' ? { name: p.split(/[:\s]/)[0].trim(), width: 1 } : { name: String(p?.name || '').trim(), width: Math.max(1, Number(p?.width || 1)) }))
+      .filter((p) => p.name && p.width >= 12);
+  const wideIns = toPortList(entry.inputs);
+  const wideOuts = toPortList(entry.outputs);
+  if (wideOuts.length === 0) return { ok: true };
+
+  // Whitelist legitimate domain/algorithm constants appearing in task brief, summaries, pseudocode, or extracted spec
+  const specConstants = new Set();
+  for (const relDoc of [TASK_BRIEF_FILE, SUMMARIES_FILE, path.join('pseudocode', `${modName}.md`), SPEC_EXTRACTED_FILE]) {
+    const absDoc = path.join(specDir, relDoc);
+    if (!fs.existsSync(absDoc)) continue;
+    try {
+      const txt = fs.readFileSync(absDoc, 'utf8').slice(0, 80000);
+      for (const v of extractBigIntLiteralsFromText(txt)) specConstants.add(v);
+    } catch {
+      // Ignore unreadable doc
+    }
+  }
+
+  const vecInputSet = new Set();
+  const vecOutputSet = new Set();
+  for (const v of vectors) {
+    if (!v || typeof v !== 'object') continue;
+    const ins = v.inputs || v.in || v;
+    const outs = v.expected_outputs || v.outputs || v.expected || v.out || null;
+    for (const p of wideIns) {
+      const val = parseVectorPortBigInt(ins?.[p.name], p.width);
+      if (val !== null && !isTrivialHardwareLiteral(val) && !specConstants.has(val)) {
+        vecInputSet.add(val);
+      }
+    }
+    if (outs && typeof outs === 'object') {
+      for (const p of wideOuts) {
+        const val = parseVectorPortBigInt(outs?.[p.name], p.width);
+        if (val !== null && !isTrivialHardwareLiteral(val) && !specConstants.has(val)) {
+          vecOutputSet.add(val);
+        }
+      }
+    }
+  }
+  if (vecOutputSet.size === 0) return { ok: true };
+
+  const rtlLiterals = extractBigIntLiteralsFromText(rtlSourceText);
+  const hitInputs = [...vecInputSet].filter((v) => rtlLiterals.has(v));
+  const hitOutputs = [...vecOutputSet].filter((v) => rtlLiterals.has(v));
+
+  if ((hitInputs.length >= 1 && hitOutputs.length >= 1) || hitOutputs.length >= 2) {
+    const fmt = (v) => (v > 0xffffn ? `0x${v.toString(16)}` : v.toString(10));
+    const details = [
+      hitInputs.length > 0 ? `inputs=[${hitInputs.slice(0, 3).map(fmt).join(', ')}]` : '',
+      `outputs=[${hitOutputs.slice(0, 3).map(fmt).join(', ')}]`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return {
+      ok: false,
+      hitInputs: hitInputs.map((v) => v.toString(10)),
+      hitOutputs: hitOutputs.map((v) => v.toString(10)),
+      error: `[Anti-Memorization Guard] RTL module "${modName}" hardcodes golden test-vector literals (${details}) as a lookup shortcut instead of implementing the general hardware algorithm! Remove all hardcoded test-vector comparisons/outputs and implement the true synthesizable sequential/combinational datapath for arbitrary inputs.`,
+    };
+  }
+  return { ok: true };
+}
+
 /**
  * Validate Python Golden Vectors file `.spec2rtl/golden/<fn>_vectors.json`.
  * Enforces >= 4 vectors, AND when spec demands exhaustive input coverage checks all 2^B combinations (for B <= 11).
@@ -1254,7 +1591,7 @@ export function validateGoldenVectorsFile(cwd, subfunctionName) {
     return { ok: false, path: rel, count: 0, error: `Missing Golden Vector file "${rel}". Export >= 4 test vectors from Python golden tests.` };
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+    const parsed = parseJsonPreservingLargeInts(fs.readFileSync(abs, 'utf8'));
     const vectors = Array.isArray(parsed) ? parsed : parsed?.vectors;
     if (!Array.isArray(vectors) || vectors.length < 4) {
       return { ok: false, path: rel, count: Array.isArray(vectors) ? vectors.length : 0, error: `"${rel}" must contain >= 4 cycle/stimulus vectors.` };
@@ -1322,6 +1659,41 @@ export function validateGoldenVectorsFile(cwd, subfunctionName) {
             unique_inputs: seen.size,
             required_inputs: need,
             error: `Exhaustive Input Gate: Spec requires simulating all possible input values, so "${subfunctionName}" (${totalBits} non-clock input bits -> ${need} combinations) must cover all ${need} binary input tuples in "${rel}" (found ${seen.size}/${need}; missing e.g. ${missingSamples.join(' | ')}). Export all ${need} combinations from your Python golden script.`,
+          };
+        }
+      }
+    }
+
+    // Multi-Transaction Coverage Gate for wide start/busy/done sequential FSMs (>= 4 completed transactions)
+    if (entry) {
+      const normClk = normalizeClockDomain(entry.clock_domain, entry.inputs);
+      const isClocked = Boolean(normClk && !/^(?:combinational|comb|none|async)$/i.test(normClk));
+      const inList = (entry.inputs || []).map((p) =>
+        typeof p === 'string' ? { name: p.split(/[:\s]/)[0].trim(), width: 1 } : { name: String(p?.name || '').trim(), width: Math.max(1, Number(p?.width || 1)) }
+      );
+      const outList = (entry.outputs || []).map((p) =>
+        typeof p === 'string' ? { name: p.split(/[:\s]/)[0].trim(), width: 1 } : { name: String(p?.name || '').trim(), width: Math.max(1, Number(p?.width || 1)) }
+      );
+      const hasStartBusyDone =
+        isClocked &&
+        inList.some((p) => p.name === 'start' && p.width === 1) &&
+        outList.some((p) => p.name === 'busy' && p.width === 1) &&
+        outList.some((p) => p.name === 'done' && p.width === 1);
+      const maxDataWidth = inList.reduce((mx, p) => Math.max(mx, p.width), 0);
+      if (hasStartBusyDone && maxDataWidth >= 16) {
+        let donePulses = 0;
+        for (const v of vectors) {
+          const expObj = v?.expected_outputs || v?.outputs || v?.expected || v?.out || null;
+          if (!expObj || typeof expObj !== 'object') continue;
+          const b = parseGoldenVectorBits(expObj.done, 1, { allowUnknown: false });
+          if (b === '1') donePulses += 1;
+        }
+        if (donePulses < 4) {
+          return {
+            ok: false,
+            path: rel,
+            count: vectors.length,
+            error: `Multi-Transaction Coverage Gate: start/busy/done module "${subfunctionName}" must verify >= 4 completed transactions (done=1 pulses across diverse/randomized inputs, found ${donePulses}) in "${rel}".`,
           };
         }
       }
@@ -1629,6 +2001,34 @@ export function evaluatePreToolGateSync(cwd, payload = {}) {
     return { decision: 'allow' };
   }
 
+  // Layer 1: Golden Oracle Air-Gap — block rtl-workhorse from reading golden vector files or Python oracle scripts
+  if (agentRole === 'rtl-workhorse' || agentRole === 'coder-workhorse') {
+    const isReadOrSearchTool =
+      ['read', 'read_file', 'grep', 'search', 'glob', 'find_by_name'].includes(toolName) ||
+      SHELL_TOOLS.has(toolName);
+    if (isReadOrSearchTool) {
+      const inspectedTargets = [
+        toolInput.path,
+        toolInput.file_path,
+        toolInput.filePath,
+        toolInput.target,
+        toolInput.pattern,
+        toolInput.command,
+      ]
+        .filter((x) => typeof x === 'string' && x.trim())
+        .map((x) => x.replace(/\\/g, '/'));
+      const hitsAirGappedOracle = inspectedTargets.some((t) =>
+        /(?:^|[\s"'/])\.spec2rtl\/golden(?:\/|$)|_vectors\.json\b|(?:^|[\s"'/])(?:golden|tests)\/[^\s"']*\.py\b/i.test(t)
+      );
+      if (hitsAirGappedOracle) {
+        const reason =
+          'Blocked by Golden Oracle Air-Gap: "rtl-workhorse" may not inspect golden test vectors or Python oracle scripts. Implement the general hardware algorithm from <spec2rtl_pinned_contract>, <spec2rtl_user_task_brief>, and .spec2rtl/pseudocode/*.md.';
+        appendTrace(cwd, 'PreToolUse_Deny', { toolName, agentRole, reason });
+        return { decision: 'deny', reason };
+      }
+    }
+  }
+
   if (toolName === 'subagent') {
     const preset = String(toolInput.agent_preset || toolInput.agentPreset || '').trim();
     if ((preset === 'rtl-workhorse' || preset === 'coder-workhorse') && state.subfunctions.length > 0 && !state.subfunctions.some((s) => s.python_verified)) {
@@ -1773,6 +2173,24 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
       }
       if (isNoWorkspaceCwd(cwd) && !hasPipelineStarted(state) && !clearedAwaitingHuman) {
         return { exitCode: 0, additionalContext: NO_WORKSPACE_BANNER };
+      }
+      if (!payload?.is_subagent && !isSystemWakeup && (!agentRole || agentRole === 'rtl-orchestrator') && prompt.trim().length > 0 && !isNoWorkspaceCwd(cwd)) {
+        try {
+          ensureSpec2RtlDir(cwd);
+          const briefPath = path.join(cwd, STATE_DIR, TASK_BRIEF_FILE);
+          const trimmedPrompt = prompt.trim();
+          if (hasPipelineStarted(state) && fs.existsSync(briefPath)) {
+            const prev = fs.readFileSync(briefPath, 'utf8').trim();
+            if (!prev.includes(trimmedPrompt)) {
+              const combined = `${prev}\n\n--- [User Follow-up] ---\n${trimmedPrompt}`;
+              atomicWriteFileSync(briefPath, `${combined.slice(0, 12000)}\n`);
+            }
+          } else {
+            atomicWriteFileSync(briefPath, `${trimmedPrompt.slice(0, 12000)}\n`);
+          }
+        } catch {
+          // Non-fatal if brief persistence fails
+        }
       }
       saveState(cwd, state);
       appendTrace(cwd, 'UserPromptSubmit', { phase: state.phase, active: state.active_subfunction });
@@ -2012,6 +2430,20 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                     };
                   }
                 }
+                if (fs.existsSync(absPath)) {
+                  const memAudit = auditAntiVectorMemorization(cwd, sf.name, fs.readFileSync(absPath, 'utf8'));
+                  if (!memAudit.ok) {
+                    sf.coding_attempts += 1;
+                    state.metrics.total_coding_attempts += 1;
+                    state.active_subfunction = sf.name;
+                    saveState(cwd, state);
+                    return {
+                      exitCode: 0,
+                      decision: 'block',
+                      reason: memAudit.error,
+                    };
+                  }
+                }
               } else {
                 sf.tb_path = relPath;
                 sf.sv_verified = false;
@@ -2216,13 +2648,22 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                 state.reflection.last_decision = d3;
                 appendJsonl(cwd, DECISIONS_FILE, d3);
                 const isPythonOnlyFail = kinds.length > 0 && kinds.every((k) => k === 'python_test');
-                const maxAuto = Number(state.reflection.max_auto_retries || 4);
+                const isCompileOrLintOnly =
+                  ['syntax_unsynthesizable', 'bitwidth_truncation', 'inferred_latch'].includes(d2.choice) &&
+                  !kinds.includes('rtl_sim');
+                const maxAuto = getEffectiveMaxAutoRetries(state);
+                const hasGenuineImpossibility = /\b(contradict\w*|impossib\w*|mutually\s+exclusive)\b/i.test(clippedLog);
                 const shouldHardEscalateHuman =
-                  (!isPythonOnlyFail && d3.rawTopChoice === 'choice_4_human') ||
-                  state.reflection.consecutive_failures >= maxAuto;
-                const effectiveRoute = (d3.abstained || d3.choice === 'choice_4_human') && !shouldHardEscalateHuman
-                  ? (d3.rawTopChoice || 'choice_3_current')
-                  : d3.choice;
+                  !isPythonOnlyFail &&
+                  !isCompileOrLintOnly &&
+                  (state.reflection.consecutive_failures >= maxAuto ||
+                    (d3.rawTopChoice === 'choice_4_human' && hasGenuineImpossibility && state.reflection.consecutive_failures >= 4));
+                const fallbackLocalRoute =
+                  d3.rawTopChoice && d3.rawTopChoice !== 'choice_4_human' ? d3.rawTopChoice : 'choice_3_current';
+                const effectiveRoute =
+                  (d3.abstained || d3.choice === 'choice_4_human') && !shouldHardEscalateHuman
+                    ? fallbackLocalRoute
+                    : d3.choice;
 
                 if ((d3.abstained || d3.choice === 'choice_4_human') && shouldHardEscalateHuman) {
                   state.reflection.awaiting_human = true;
@@ -2255,6 +2696,18 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
             }
           } else {
             // Tool / gate passed!
+            const isRawShellEdaBypass =
+              SHELL_TOOLS.has(toolName) &&
+              kinds.some((k) => ['rtl_lint', 'rtl_sim', 'rtl_synth', 'quartus_compile', 'python_test'].includes(k));
+            if (isRawShellEdaBypass) {
+              if (kinds.includes('cpp_build_test') && targetSf) {
+                targetSf.cpp_verified = true;
+                contexts.push(`C++ diff test PASSED for "${targetSf.name}".`);
+              }
+              contexts.push(
+                '[Shell Gate Guard] Raw shell commands cannot sign off Spec2RTL+ verification gates. Call deterministic native tools (rtl_verify_all, rtl_lint, rtl_sim, yosys_synth, quartus_compile, or python_golden_test) so Golden Oracle and 0-latch synthesis stats are verified.'
+              );
+            } else {
             const isPythonOnlyPass = kinds.length > 0 && kinds.every((k) => k === 'python_test');
             if (!isPythonOnlyPass) {
               state.reflection.consecutive_failures = 0;
@@ -2433,6 +2886,7 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                 }
               }
             }
+            }
           }
         }
       }
@@ -2450,8 +2904,13 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
 
       if (!hasPipelineStarted(state)) return { exitCode: 0, decision: 'allow' };
 
-      if (state.reflection.consecutive_failures >= state.reflection.max_auto_retries ||
-          state.reflection.stop_block_count >= state.reflection.max_stop_blocks) {
+      const effectiveMaxAuto = getEffectiveMaxAutoRetries(state);
+      const effectiveMaxStopBlocks = Math.max(
+        Number(state.reflection.max_stop_blocks || 4),
+        (state.subfunctions || []).length >= 2 ? 6 : 4
+      );
+      if (state.reflection.consecutive_failures >= effectiveMaxAuto ||
+          state.reflection.stop_block_count >= effectiveMaxStopBlocks) {
         state.reflection.awaiting_human = true;
         state.reflection.last_choice = 'choice_4_human';
         state.reflection.escalation_count += 1;

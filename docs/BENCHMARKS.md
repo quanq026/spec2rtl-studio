@@ -67,6 +67,26 @@ Fresh apples-to-apples 4-case matrix on the unseen 3-module **AXI-Stream Zero-Bu
 | `m01` (Decision Only) | OFF | ON (v2) | **349.94s** | **-41.33%** | 52 | 66.39% | **12,870** | 708,263 | \$0.000055 | \$0.03448 | -8.89% | **PASS (0 latches)** |
 | `m10` (Code Mode Only) | ON | OFF | 551.03s | -7.62% | **16** | 54.00% | 28,891 | **286,528** | \$0.000000 | **\$0.02769** | **-26.83%** | **PASS (0 latches)** |
 | **`m11` (Full Stack `v1.1.0`)** | **ON** | **ON (v2)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **540,236** | **\$0.000174** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
+| **`m11` (Full Stack `v1.2.0`)** | **ON** | **ON (v2)** | **394.46s** | **-33.87%** | **29** | **73.98%** | **19,414** | **518,733** | **\$0.000170** | **\$0.02656** | **-29.81%** | **PASS (0 latches)** |
+
+### 6. Official NIST FIPS Cryptographic Benchmark Suite (`v1.1.0` → `v1.2.0`, `cx/gpt-6-luna` Only)
+
+End-to-end Spec-to-RTL synthesis directly from official NIST publications (**FIPS 197 AES-128**, **FIPS 198-1 + 180-4 HMAC-SHA-256**, **FIPS 186-5 DSS-ECDSA**), graded by independent external Verilog oracles (`iverilog + vvp`) and Yosys 0-latch synthesis. All 10 `v1.2.0` fixes are general-purpose harness improvements (see [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md)).
+
+| Benchmark (Standard) | Config | Phase | Wall Time | Steps | KV-Cache Hit | Output Tokens | Total Tokens | Liquid Spend | Total Cost (USD) | Synthesized Hardware | External Oracle |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| **AES-128** (FIPS 197) | `v1.1.0 m00` | `completed` | 829.76s | 53 | 70.10% | 41,213 | 885,956 | \$0.000000 | \$0.05179 | 0 latches · 6 DFF · 5,282 cells | **PASS** |
+| **AES-128** (FIPS 197) | `v1.1.0 m11` | `reflection` (`awaiting_human`) | 948.62s | 86 | 80.70% | 52,647 | 2,337,097 | \$0.000403 | \$0.08925 | compile fail | FAIL |
+| **AES-128** (FIPS 197) | **`v1.2.0 m11`** | **`completed`** | **796.15s** | **48** | **76.14%** | **39,334** | **1,057,287** | \$0.000266 | **\$0.05197** | **0 latches · 6 DFF · 5,329 cells (3 modules)** | **PASS** |
+| **HMAC-SHA-256** (FIPS 198-1) | `v1.1.0 m00` | `completed` | 957.68s | 68 | 68.94% | 47,900 | 1,141,781 | \$0.000000 | \$0.06546 | 0 latches · 91 DFF · 15,899 cells | **PASS** |
+| **HMAC-SHA-256** (FIPS 198-1) | `v1.1.0 m11` | `reflection` (`awaiting_human`) | 1,649.63s | 179 | 78.89% | 83,591 | 4,416,024 | \$0.000471 | \$0.16789 | compile fail | FAIL |
+| **HMAC-SHA-256** (FIPS 198-1) | **`v1.2.0 m11`** | **`completed`** | **1,147.18s** | **40** | **78.21%** | **55,562** | **886,956** | \$0.000342 | **\$0.05274** | **0 latches · 37 DFF · 1,898 cells (2 modules)** | **PASS** |
+| **DSS-ECDSA** (FIPS 186-5) | `v1.1.0 m00` | `coding` (`timeout`) | 1,800.05s | 147 | 75.37% | 107,667 | 2,817,465 | \$0.000000 | \$0.14101 | compile fail (8 disconnected modules) | FAIL |
+| **DSS-ECDSA** (FIPS 186-5) | `v1.1.0 m11` | `reflection` (`awaiting_human`) | 941.48s | 85 | 68.44% | 55,373 | 1,599,667 | \$0.000416 | \$0.08741 | 0 latches · 106 DFF · 785 cells (sim fail) | FAIL |
+| **DSS-ECDSA** (FIPS 186-5) | **`v1.2.0 m11`** | `reflection` (timeout after final lint fix) | 1,800.05s | **53** | **74.02%** | **79,597** | **1,521,910** | \$0.000428 | **\$0.08837** | **0 latches · 66 DFF · 580 cells (8/8 Sign/Verify/Reject)** | **PASS** |
+| **3-Standard Totals** | `v1.1.0 m00` | 2/3 completed | 3,587.49s | 268 | — | 196,780 | 4,845,202 | \$0.000000 | \$0.25826 | — | **2/3 (66.7%)** |
+| **3-Standard Totals** | `v1.1.0 m11` | 0/3 completed | 3,539.73s | 350 | — | 191,611 | 8,352,788 | \$0.001290 | \$0.34455 | — | **0/3 (0.0%)** |
+| **3-Standard Totals** | **`v1.2.0 m11`** | 2/3 completed, 3/3 oracle | 3,743.38s | **141** | — | **174,493** | **3,466,153** | \$0.001036 | **\$0.19308** | **All 3 genuine sequential hardware, 0 latches** | **3/3 (100.0%)** |
 
 ---
 

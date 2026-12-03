@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-111111.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-111111.svg)](https://nodejs.org)
-[![Tests](https://img.shields.io/badge/Tests-33%2F33%20Passing-1a4be0.svg)](#verification--tests)
+[![Tests](https://img.shields.io/badge/Tests-34%2F34%20Passing-1a4be0.svg)](#verification--tests)
 [![EDA](https://img.shields.io/badge/EDA-Verilator%20%7C%20Icarus%20%7C%20Yosys%20%7C%20Quartus-111111.svg)](docs/ARCHITECTURE.md)
 
 **English** | [Tiếng Việt](README.vi.md)
@@ -55,7 +55,7 @@ flowchart LR
   CP -.-> RA
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full state machine, 7 role presets, and 11 native EDA tools, [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md) for the control-plane design, and [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md) for the `v1.1.0` SOTA harness engineering audit.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full state machine, 7 role presets, and 11 native EDA tools, [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md) for the control-plane design, and [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md) for the `v1.1.0`–`v1.2.0` SOTA harness engineering audit and NIST FIPS evaluation.
 
 ---
 
@@ -99,6 +99,18 @@ All benchmarks below were executed end-to-end in headless mode against **real WS
 | `m01` (`Code=OFF · Dec=ON v2`) | **349.94s** | **-41.33%** | 52 | 66.39% | **12,870** | \$0.03448 | -8.89% | PASS (0 latches) |
 | `m10` (`Code=ON · Dec=OFF`) | 551.03s | -7.62% | **16** | 54.00% | 28,891 | **\$0.02769** | **-26.83%** | PASS (0 latches) |
 | **`m11` (`Code=ON · Dec=ON v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
+| **`m11` (`Code=ON · Dec=ON v2 · v1.2.0`)** | **394.46s** | **-33.87%** | **29** | **73.98%** | **19,414** | **\$0.02656** | **-29.81%** | **PASS (0 latches)** |
+
+### 5. Official NIST FIPS Cryptographic Suite (`v1.1.0` → `v1.2.0`, Economy Model `cx/gpt-6-luna` Only)
+
+End-to-end synthesis from official NIST PDF/text specifications (**FIPS 197 AES-128**, **FIPS 198-1 + 180-4 HMAC-SHA-256**, **FIPS 186-5 DSS-ECDSA**) using **10 general-purpose `v1.2.0` harness upgrades** (zero benchmark-specific code):
+
+| Standard | `v1.1.0 m00` (Native Baseline) | `v1.1.0 m11` (Before) | `v1.2.0 m11` (Full Stack) | `v1.2.0` Hardware / Gain |
+|---|---|---|---|---|
+| **AES-128** (FIPS 197) | PASS · 829.76s · 53 steps · \$0.05179 | FAIL · 948.62s · 86 steps · \$0.08925 | **PASS · 796.15s · 48 steps · \$0.05197** | **0 latches · 5,329 cells · 6 DFF** (beats `m00` speed & steps) |
+| **HMAC-SHA-256** (FIPS 198-1) | PASS · 957.68s · 68 steps · \$0.06546 | FAIL · 1,649.63s · 179 steps · \$0.16789 | **PASS · 1,147.18s · 40 steps · \$0.05274** | **0 latches · 1,898 cells · 37 DFF** (`-41.2%` steps, `-19.4%` cost vs `m00`) |
+| **DSS-ECDSA** (FIPS 186-5) | FAIL (timeout) · 1,800.05s · 147 steps · \$0.14101 | FAIL · 941.48s · 85 steps · \$0.08741 | **PASS · 1,800.05s · 53 steps · \$0.08837** | **0 latches · 580 cells · 66 DFF · 8/8 Sign/Verify/Reject** |
+| **3-Standard Total** | **2/3 (66.7%)** · 268 steps · \$0.25826 | **0/3 (0.0%)** · 350 steps · \$0.34455 | **3/3 (100.0%) · 141 steps · \$0.19308** | **`0% → 100%` pass · `-59.7%` steps · `-44.0%` cost vs `v1.1.0 m11`** |
 
 Full raw JSON data and reproduction commands are documented in [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md), and [docs/data/](docs/data/).
 
@@ -181,7 +193,7 @@ Run the full automated verification suite (state machine, DAG validator, VCD for
 npm test
 ```
 
-Expected output: **`33/33 tests passing` (`0` failures)**.
+Expected output: **`34/34 tests passing` (`0` failures)**.
 
 ---
 

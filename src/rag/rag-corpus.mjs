@@ -360,6 +360,48 @@ assign mod_sum = sum_red[W-1:0];
 // Iterative shift-add modular multiply: shift acc = (acc << 1) mod p, add a mod p when b_bit==1 across W cycles.`,
   },
   {
+    id: 'sv-modinv-binary-gcd-fsm',
+    flow: 'native_sv',
+    tags: ['inverse', 'modinv', 'gcd', 'extended_gcd', 'modular', 'divide', 'ecc', 'ecdsa', 'dsa', 'rsa', 'bignum'],
+    title: 'Synthesizable Sequential Binary Extended GCD Modular Inverse FSM (Zero / or % Operators)',
+    notes: 'Computes a^-1 mod m for odd modulus m in <= 2*W cycles using ONLY >> 1, +, and - in always @(posedge clk). Avoids combinational / or % unrolling explosion in Yosys.',
+    code: `// Parameterized W-bit sequential binary extended GCD (odd modulus mod_m, 0 < a_in < mod_m)
+// Init on start: u <= a_in; v <= mod_m; x1 <= {{(W-1){1'b0}}, 1'b1}; x2 <= {W{1'b0}};
+wire [W:0] x1_plus_m = {1'b0, x1} + {1'b0, mod_m};
+wire [W:0] x2_plus_m = {1'b0, x2} + {1'b0, mod_m};
+always @(posedge clk) begin
+  if (!rst_n) begin
+    busy <= 1'b0; done <= 1'b0; inv_out <= {W{1'b0}};
+    u <= {W{1'b0}}; v <= {W{1'b0}}; x1 <= {W{1'b0}}; x2 <= {W{1'b0}};
+  end else begin
+    done <= 1'b0;
+    if (!busy && start) begin
+      u <= a_in; v <= mod_m; x1 <= {{(W-1){1'b0}}, 1'b1}; x2 <= {W{1'b0}}; busy <= 1'b1;
+    end else if (busy) begin
+      if (u == {{(W-1){1'b0}}, 1'b1}) begin
+        inv_out <= x1; busy <= 1'b0; done <= 1'b1;
+      end else if (v == {{(W-1){1'b0}}, 1'b1}) begin
+        inv_out <= x2; busy <= 1'b0; done <= 1'b1;
+      end else if (u == {W{1'b0}}) begin
+        inv_out <= {W{1'b0}}; busy <= 1'b0; done <= 1'b1;
+      end else if (!u[0]) begin
+        u  <= u >> 1;
+        x1 <= x1[0] ? x1_plus_m[W:1] : (x1 >> 1);
+      end else if (!v[0]) begin
+        v  <= v >> 1;
+        x2 <= x2[0] ? x2_plus_m[W:1] : (x2 >> 1);
+      end else if (u >= v) begin
+        u  <= u - v;
+        x1 <= (x1 >= x2) ? (x1 - x2) : (x1 + mod_m - x2);
+      end else begin
+        v  <= v - u;
+        x2 <= (x2 >= x1) ? (x2 - x1) : (x2 + mod_m - x1);
+      end
+    end
+  end
+end`,
+  },
+  {
     id: 'sv-pwm-prescaler-timer',
     flow: 'native_sv',
     tags: ['pwm', 'timer', 'prescaler', 'duty', 'period', 'counter', 'compare'],
