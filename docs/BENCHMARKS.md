@@ -59,7 +59,7 @@ Pairing an Economy pool (`cx/gpt-6-luna(low|medium)`) for orchestration and rout
 
 ### 5. Complete Clean 2×2 Ablation on Unseen Benchmark (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
 
-Fresh apples-to-apples 4-case matrix on the unseen 3-module **AXI-Stream Zero-Bubble Skid Buffer + CRC-16-CCITT Frame Checker** (zero reused prior numbers). Raw telemetry: [docs/data/clean_t4_axis_crc16_summary.json](data/clean_t4_axis_crc16_summary.json); full analysis: [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md).
+Fresh apples-to-apples 4-case matrix on the unseen 3-module **AXI-Stream Zero-Bubble Skid Buffer + CRC-16-CCITT Frame Checker** (zero reused prior numbers). Raw telemetry: [docs/data/clean_t4_axis_crc16_summary.json](data/clean_t4_axis_crc16_summary.json) and [docs/data/cross_domain_v1_2_to_v1_3_summary.json](data/cross_domain_v1_2_to_v1_3_summary.json); full analysis: [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md).
 
 | Configuration | Code Mode | Decision | Wall Time | Time Delta | Steps | KV-Cache Hit | Output Tokens | Total Tokens | Liquid Spend | Total Cost (USD) | Cost Delta | Oracle |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
@@ -74,7 +74,7 @@ Fresh apples-to-apples 4-case matrix on the unseen 3-module **AXI-Stream Zero-Bu
 
 ### 6. Official NIST FIPS Cryptographic Benchmark Suite (`v1.1.0` → `v1.3.0`, `cx/gpt-6-luna` Only)
 
-End-to-end Spec-to-RTL synthesis directly from official NIST publications (**FIPS 197 AES-128**, **FIPS 198-1 + 180-4 HMAC-SHA-256**, **FIPS 186-5 DSS-ECDSA**), graded by independent external Verilog oracles (`iverilog + vvp`) and Yosys 0-latch synthesis. All `v1.2.0` and `v1.3.0` improvements are general-purpose harness engineering upgrades (see [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md)).
+End-to-end Spec-to-RTL synthesis directly from official NIST publications (**FIPS 197 AES-128**, **FIPS 198-1 + 180-4 HMAC-SHA-256**, **FIPS 186-5 DSS-ECDSA**), graded by independent external Verilog oracles (`iverilog + vvp`) and Yosys 0-latch synthesis. All `v1.2.0` and `v1.3.0` improvements are general-purpose harness engineering upgrades (see [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md)). Raw telemetry: [docs/data/nist_fips_v1_1_to_v1_3_summary.json](data/nist_fips_v1_1_to_v1_3_summary.json).
 
 | Benchmark (Standard) | Config | Phase | Wall Time | Steps | KV-Cache Hit | Output Tokens | Total Tokens | Liquid Spend | Total Cost (USD) | Synthesized Hardware | External Oracle |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|

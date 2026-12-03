@@ -1,0 +1,2886 @@
+{
+  "suite": "Official NIST FIPS Cryptographic Suite (FIPS 197 AES-128, FIPS 198-1 HMAC-SHA-256, FIPS 186-5 DSS-ECDSA)",
+  "modelPolicy": "Economy model cx/gpt-6-luna only across all runs",
+  "protocol": "End-to-end Spec-to-RTL synthesis directly from official NIST specifications in fresh isolated workspaces, graded by independent external Verilog oracles and Yosys 0-latch synthesis",
+  "versions": {
+    "v1_1_0": {
+      "harnessVersion": "1.1.0",
+      "harnessCommit": "403e1b2",
+      "generatedAt": "2026-12-03T10:17:00.817Z",
+      "spec2rtlStudioModifiedFiles": 0,
+      "allLunaOnlyVerified": true,
+      "passedM00": 2,
+      "passedM11": 0,
+      "runs": [
+        {
+          "runId": "fips197_aes128_m00",
+          "caseId": "fips197_aes128",
+          "shortName": "AES",
+          "mode": "m00",
+          "phase": "completed",
+          "timedOut": false,
+          "awaitingHuman": false,
+          "oracleOk": true,
+          "oracleReason": "EXT_ORACLE_PASS",
+          "simOk": true,
+          "yosysOk": true,
+          "latches": 0,
+          "dff": 6,
+          "cells": 5282,
+          "rtlFiles": [
+            "rtl/aes128_cipher_top.sv",
+            "rtl/aes128_known_answer_wrapper.sv"
+          ],
+          "planTopModule": "aes128_cipher_top",
+          "subfunctionsCount": 1,
+          "avgCodingAttemptsPerSubfn": 10,
+          "durationSec": 829.76,
+          "steps": 53,
+          "cacheHitRatePct": 70.1,
+          "outputTokens": 41213,
+          "totalTokens": 885956,
+          "modelsUsed": {
+            "cx/gpt-6-luna(xhigh)": {
+              "steps": 53,
+              "uncachedInputTokens": 252615,
+              "cacheReadTokens": 592128,
+              "outputTokens": 41213,
+              "totalTokens": 885956,
+              "costUsd": 0.05178928
+            }
+          },
+          "nonLunaModels": [],
+          "liquidCalls": 0,
+          "liquidUsd": 0,
+          "totalUsd": 0.05178928,
+          "controlPlane": {
+            "actions": 0,
+            "escalations": 0,
+            "abstentionStops": 0,
+            "byTier": {}
+          },
+          "decisionsSummary": [
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            }
+          ],
+          "anomalies": [
+            {
+              "severity": "INFO",
+              "code": "SPEC_INGEST_SECTION_CAP",
+              "detail": "ingested_spec.json detected 34 headings in \"NIST.FIPS.197.pdf\" but capped sections[] at 32 (chars=152081)"
+            },
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "aes128_cipher_top",
+              "wave": 0,
+              "local_retries": 2,
+              "python_retries": 0,
+              "failure_history": []
+            }
+          ],
+          "extOracleTail": "ublic wires:          14\n   Number of public wire bits:    1033\n   Number of memories:               0\n   Number of memory bits:            0\n   Number of processes:              0\n   Number of cells:               5282\n     $add                            1\n     $dff                            6\n     $eq                          5110\n     $logic_not                     20\n     $mux                           37\n     $pmux                          21\n     $xor                           87\n\nEnd of script. Logfile hash: 1ddbdc6704\nCPU: user 4.98s system 0.04s, MEM: 44.74 MB total, 38.72 MB resident\nYosys 0.9 (git sha1 1979e0b)\nTime spent: 25% 3x opt_reduce (1 sec), 16% 5x opt_merge (0 sec), ..."
+        },
+        {
+          "runId": "fips197_aes128_m11",
+          "caseId": "fips197_aes128",
+          "shortName": "AES",
+          "mode": "m11",
+          "phase": "reflection",
+          "timedOut": false,
+          "awaitingHuman": true,
+          "oracleOk": false,
+          "oracleReason": "EXT_ORACLE_COMPILE_FAIL",
+          "simOk": false,
+          "yosysOk": false,
+          "latches": null,
+          "dff": null,
+          "cells": null,
+          "rtlFiles": [
+            "rtl/aes128_iterative.sv",
+            "rtl/aes128_key_expand.sv",
+            "rtl/aes128_round_core.sv"
+          ],
+          "planTopModule": "aes128_iterative",
+          "subfunctionsCount": 3,
+          "avgCodingAttemptsPerSubfn": 8.67,
+          "durationSec": 948.62,
+          "steps": 86,
+          "cacheHitRatePct": 80.7,
+          "outputTokens": 52647,
+          "totalTokens": 2337097,
+          "modelsUsed": {
+            "cx/gpt-6-luna(low)": {
+              "steps": 15,
+              "uncachedInputTokens": 72398,
+              "cacheReadTokens": 146560,
+              "outputTokens": 1667,
+              "totalTokens": 220625,
+              "costUsd": 0.0095389
+            },
+            "cx/gpt-6-luna(medium)": {
+              "steps": 8,
+              "uncachedInputTokens": 70689,
+              "cacheReadTokens": 67456,
+              "outputTokens": 2058,
+              "totalTokens": 140203,
+              "costUsd": 0.00877246
+            },
+            "cx/gpt-6-luna(high)": {
+              "steps": 38,
+              "uncachedInputTokens": 153588,
+              "cacheReadTokens": 901632,
+              "outputTokens": 20789,
+              "totalTokens": 1076009,
+              "costUsd": 0.03476962
+            },
+            "cx/gpt-6-luna(xhigh)": {
+              "steps": 25,
+              "uncachedInputTokens": 144191,
+              "cacheReadTokens": 727936,
+              "outputTokens": 28133,
+              "totalTokens": 900260,
+              "costUsd": 0.03576496
+            }
+          },
+          "nonLunaModels": [],
+          "liquidCalls": 8,
+          "liquidUsd": 0.00040309,
+          "totalUsd": 0.08924903,
+          "controlPlane": {
+            "actions": 7,
+            "escalations": 1,
+            "abstentionStops": 0,
+            "byTier": {
+              "economy_low": 1,
+              "economy_medium": 2,
+              "workhorse_high": 1,
+              "frontier_xhigh": 3
+            }
+          },
+          "decisionsSummary": [
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-orchestrator",
+              "tier": "economy_low"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "spec-architect",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "pipeline_datapath",
+              "rawTop": "pipeline_datapath",
+              "conf": 0.8113,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "comb_logic",
+              "rawTop": "comb_logic",
+              "conf": 0.99,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "comb_logic",
+              "rawTop": "comb_logic",
+              "conf": 0.99,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "python-golden-coder",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.6663,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "syntax_unsynthesizable",
+              "rawTop": "syntax_unsynthesizable",
+              "conf": 0.9902,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_3_current",
+              "rawTop": "choice_3_current",
+              "conf": 0.97,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "syntax_unsynthesizable",
+              "rawTop": "syntax_unsynthesizable",
+              "conf": 0.9902,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_3_current",
+              "rawTop": "choice_3_current",
+              "conf": 0.97,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.7477,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.6532,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_4_human",
+              "rawTop": "choice_2_upstream",
+              "conf": 0.3919,
+              "abstained": true
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-orchestrator",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.5947,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_4_human",
+              "rawTop": "choice_2_upstream",
+              "conf": 0.3872,
+              "abstained": true
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.6254,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_4_human",
+              "rawTop": "choice_2_upstream",
+              "conf": 0.3869,
+              "abstained": true
+            }
+          ],
+          "anomalies": [
+            {
+              "severity": "HIGH",
+              "code": "HARD_ABSTENTION_STOP",
+              "detail": "awaiting_human=true, last_choice=choice_4_human, last_error=rtl_verify_all (aes128_iterative): ok=false, lint=true, sim=false, yosys=true, quartus=true, latches=0 [rtl_sim] Golden Oracle FAILED on \"aes128_iterative\" (12 golden vectors — custom testbench gave false PASS): VCD info: dumpfile .spec2rtl/sim_aes128_iterativ"
+            },
+            {
+              "severity": "HIGH",
+              "code": "EXTERNAL_ORACLE_SIM_FAIL",
+              "detail": "EXT_ORACLE_COMPILE_FAIL"
+            },
+            {
+              "severity": "INFO",
+              "code": "SPEC_INGEST_SECTION_CAP",
+              "detail": "ingested_spec.json detected 34 headings in \"NIST.FIPS.197.pdf\" but capped sections[] at 32 (chars=152081)"
+            },
+            {
+              "severity": "MEDIUM",
+              "code": "PRE_TOOL_DENIES",
+              "count": 3,
+              "breakdown": {
+                "write:Blocked by Wave DAG Gate: \"aes128_iterative\" depends on unverified callee(s): aes128_round": 1,
+                "write:Blocked by Wave DAG Gate: \"aes128_iterative\" depends on unverified callee(s): aes128_key_e": 2
+              }
+            },
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "aes128_iterative",
+              "wave": 1,
+              "local_retries": 4,
+              "python_retries": 0,
+              "failure_history": [
+                "logic_mismatch",
+                "logic_mismatch",
+                "logic_mismatch",
+                "logic_mismatch"
+              ]
+            },
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "aes128_round_core",
+              "wave": 0,
+              "local_retries": 1,
+              "python_retries": 0,
+              "failure_history": [
+                "syntax_unsynthesizable"
+              ]
+            },
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "aes128_key_expand",
+              "wave": 0,
+              "local_retries": 2,
+              "python_retries": 0,
+              "failure_history": [
+                "logic_mismatch",
+                "syntax_unsynthesizable"
+              ]
+            }
+          ],
+          "extOracleTail": "ing RTLIL representation for module `\\aes128_iterative'.\nSuccessfully finished Verilog frontend.\n\n2. Executing Verilog-2005 frontend: rtl/aes128_key_expand.sv\nParsing SystemVerilog input from `rtl/aes128_key_expand.sv' to AST representation.\nGenerating RTLIL representation for module `\\aes128_key_expand'.\nSuccessfully finished Verilog frontend.\n\n3. Executing Verilog-2005 frontend: rtl/aes128_round_core.sv\nParsing SystemVerilog input from `rtl/aes128_round_core.sv' to AST representation.\nGenerating RTLIL representation for module `\\aes128_round_core'.\nSuccessfully finished Verilog frontend.\n\n4. Executing HIERARCHY pass (managing design hierarchy).\n\nERROR: Module `aes128_cipher_top' not found!"
+        },
+        {
+          "runId": "fips198_hmac_sha256_m00",
+          "caseId": "fips198_hmac_sha256",
+          "shortName": "HMAC",
+          "mode": "m00",
+          "phase": "completed",
+          "timedOut": false,
+          "awaitingHuman": false,
+          "oracleOk": true,
+          "oracleReason": "EXT_ORACLE_PASS",
+          "simOk": true,
+          "yosysOk": true,
+          "latches": 0,
+          "dff": 91,
+          "cells": 15899,
+          "rtlFiles": [
+            "hmac_sha256_top.sv",
+            "sha256_core.sv"
+          ],
+          "planTopModule": "hmac_sha256_top",
+          "subfunctionsCount": 2,
+          "avgCodingAttemptsPerSubfn": 6.5,
+          "durationSec": 957.68,
+          "steps": 68,
+          "cacheHitRatePct": 68.94,
+          "outputTokens": 47900,
+          "totalTokens": 1141781,
+          "modelsUsed": {
+            "cx/gpt-6-luna(xhigh)": {
+              "steps": 68,
+              "uncachedInputTokens": 339705,
+              "cacheReadTokens": 754176,
+              "outputTokens": 47900,
+              "totalTokens": 1141781,
+              "costUsd": 0.06546226
+            }
+          },
+          "nonLunaModels": [],
+          "liquidCalls": 0,
+          "liquidUsd": 0,
+          "totalUsd": 0.06546226,
+          "controlPlane": {
+            "actions": 0,
+            "escalations": 0,
+            "abstentionStops": 0,
+            "byTier": {}
+          },
+          "decisionsSummary": [
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            }
+          ],
+          "anomalies": [
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "hmac_sha256_top",
+              "wave": 1,
+              "local_retries": 2,
+              "python_retries": 0,
+              "failure_history": []
+            }
+          ],
+          "extOracleTail": "                   1354\n     $ge                             1\n     $logic_and                      4\n     $logic_not                     68\n     $lt                           121\n     $mux                         4650\n     $ne                             1\n     $not                          339\n     $or                            32\n     $pmux                         449\n     $reduce_or                    447\n     $sub                            6\n     $xor                           13\n\nEnd of script. Logfile hash: 5929c93cf7\nCPU: user 13.23s system 0.12s, MEM: 138.87 MB total, 123.63 MB resident\nYosys 0.9 (git sha1 1979e0b)\nTime spent: 24% 7x opt_expr (3 sec), 18% 7x opt_clean (2 sec), ..."
+        },
+        {
+          "runId": "fips198_hmac_sha256_m11",
+          "caseId": "fips198_hmac_sha256",
+          "shortName": "HMAC",
+          "mode": "m11",
+          "phase": "reflection",
+          "timedOut": false,
+          "awaitingHuman": true,
+          "oracleOk": false,
+          "oracleReason": "EXT_ORACLE_COMPILE_FAIL",
+          "simOk": false,
+          "yosysOk": false,
+          "latches": null,
+          "dff": null,
+          "cells": null,
+          "rtlFiles": [
+            "rtl/hmac_sha256_controller.sv",
+            "rtl/sha256_iterative_core.sv"
+          ],
+          "planTopModule": "hmac_sha256_top",
+          "subfunctionsCount": 3,
+          "avgCodingAttemptsPerSubfn": 7,
+          "durationSec": 1649.63,
+          "steps": 179,
+          "cacheHitRatePct": 78.89,
+          "outputTokens": 83591,
+          "totalTokens": 4416024,
+          "modelsUsed": {
+            "cx/gpt-6-luna(low)": {
+              "steps": 58,
+              "uncachedInputTokens": 204985,
+              "cacheReadTokens": 1094912,
+              "outputTokens": 5517,
+              "totalTokens": 1305414,
+              "costUsd": 0.03420612
+            },
+            "cx/gpt-6-luna(medium)": {
+              "steps": 38,
+              "uncachedInputTokens": 180682,
+              "cacheReadTokens": 1070848,
+              "outputTokens": 6588,
+              "totalTokens": 1258118,
+              "costUsd": 0.03207068
+            },
+            "cx/gpt-6-luna(high)": {
+              "steps": 30,
+              "uncachedInputTokens": 159250,
+              "cacheReadTokens": 483584,
+              "outputTokens": 14150,
+              "totalTokens": 656984,
+              "costUsd": 0.02783584
+            },
+            "cx/gpt-6-luna(xhigh)": {
+              "steps": 53,
+              "uncachedInputTokens": 369532,
+              "cacheReadTokens": 768640,
+              "outputTokens": 57336,
+              "totalTokens": 1195508,
+              "costUsd": 0.0733076
+            }
+          },
+          "nonLunaModels": [],
+          "liquidCalls": 11,
+          "liquidUsd": 0.00047065,
+          "totalUsd": 0.16789089,
+          "controlPlane": {
+            "actions": 21,
+            "escalations": 1,
+            "abstentionStops": 1,
+            "byTier": {
+              "economy_low": 1,
+              "economy_medium": 4,
+              "workhorse_high": 3,
+              "frontier_xhigh": 12
+            }
+          },
+          "decisionsSummary": [
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-orchestrator",
+              "tier": "economy_low"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "spec-architect",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "pipeline_datapath",
+              "rawTop": "pipeline_datapath",
+              "conf": 0.8341,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "fsm_control",
+              "rawTop": "fsm_control",
+              "conf": 0.7907,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "fsm_control",
+              "rawTop": "fsm_control",
+              "conf": 0.5842,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "python-golden-coder",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "syntax_unsynthesizable",
+              "rawTop": "syntax_unsynthesizable",
+              "conf": 0.6198,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "spec-architect",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "spec-architect",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "bitwidth_truncation",
+              "rawTop": "bitwidth_truncation",
+              "conf": 0.2544,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.5112,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-orchestrator",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.4897,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_4_human",
+              "rawTop": "choice_3_current",
+              "conf": 0.4568,
+              "abstained": true
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "reflection-auditor",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "python-golden-coder",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "python-golden-coder",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.5774,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_4_human",
+              "rawTop": "choice_3_current",
+              "conf": 0.429,
+              "abstained": true
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "reflection-auditor",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "reflection-auditor",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.567,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_4_human",
+              "rawTop": "choice_4_human",
+              "conf": 0.4411,
+              "abstained": true
+            },
+            {
+              "kind": "CP_abstention_gate",
+              "role": "reflection-auditor",
+              "choice": "choice_4_human"
+            }
+          ],
+          "anomalies": [
+            {
+              "severity": "HIGH",
+              "code": "HARD_ABSTENTION_STOP",
+              "detail": "awaiting_human=true, last_choice=choice_4_human, last_error=rtl_verify_all (hmac_sha256_controller): ok=false, lint=true, sim=false, yosys=true, quartus=true, latches=0 [rtl_sim] VCD info: dumpfile .spec2rtl/sim_hmac_sha256_controller.vcd opened for output. FATAL: tb/tb_hmac_sha256_controller.sv:64: GOLDEN_ORACLE_MISMA"
+            },
+            {
+              "severity": "HIGH",
+              "code": "EXTERNAL_ORACLE_SIM_FAIL",
+              "detail": "EXT_ORACLE_COMPILE_FAIL"
+            },
+            {
+              "severity": "MEDIUM",
+              "code": "PRE_TOOL_DENIES",
+              "count": 5,
+              "breakdown": {
+                "write:Blocked by Wave DAG Gate: \"hmac_sha256_controller\" depends on unverified callee(s): sha256": 2,
+                "write:Blocked by Wave DAG Gate: \"hmac_sha256_top\" depends on unverified callee(s): hmac_sha256_c": 1,
+                "edit:Blocked by Contract Lock: \".spec2rtl/info_dictionary.json\" is frozen. Enter Adaptive Refle": 1,
+                "edit:Strict Multi-Agent Guard: Orchestrator \"rtl-orchestrator\" cannot directly edit \"rtl_tb\". D": 1
+              }
+            },
+            {
+              "severity": "MEDIUM",
+              "code": "STOP_BLOCKS",
+              "count": 4,
+              "reasons": [
+                null,
+                null,
+                null,
+                null
+              ]
+            },
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "sha256_iterative_core",
+              "wave": 0,
+              "local_retries": 1,
+              "python_retries": 0,
+              "failure_history": [
+                "syntax_unsynthesizable"
+              ]
+            },
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "hmac_sha256_controller",
+              "wave": 1,
+              "local_retries": 5,
+              "python_retries": 0,
+              "failure_history": [
+                "bitwidth_truncation",
+                "logic_mismatch",
+                "logic_mismatch",
+                "logic_mismatch",
+                "logic_mismatch"
+              ]
+            }
+          ],
+          "extOracleTail": "hierarchy -check -top hmac_sha256_top; proc; opt; memory; opt; stat' --\n\n1. Executing Verilog-2005 frontend: rtl/hmac_sha256_controller.sv\nParsing SystemVerilog input from `rtl/hmac_sha256_controller.sv' to AST representation.\nGenerating RTLIL representation for module `\\hmac_sha256_controller'.\nSuccessfully finished Verilog frontend.\n\n2. Executing Verilog-2005 frontend: rtl/sha256_iterative_core.sv\nParsing SystemVerilog input from `rtl/sha256_iterative_core.sv' to AST representation.\nGenerating RTLIL representation for module `\\sha256_iterative_core'.\nSuccessfully finished Verilog frontend.\n\n3. Executing HIERARCHY pass (managing design hierarchy).\n\nERROR: Module `hmac_sha256_top' not found!"
+        },
+        {
+          "runId": "fips186_dss_ecdsa_m00",
+          "caseId": "fips186_dss_ecdsa",
+          "shortName": "DSS",
+          "mode": "m00",
+          "phase": "coding",
+          "timedOut": true,
+          "awaitingHuman": false,
+          "oracleOk": false,
+          "oracleReason": "EXT_ORACLE_COMPILE_FAIL",
+          "simOk": false,
+          "yosysOk": false,
+          "latches": null,
+          "dff": null,
+          "cells": null,
+          "rtlFiles": [
+            "rtl/scalar_arithmetic.sv"
+          ],
+          "planTopModule": "dss_ecdsa_top",
+          "subfunctionsCount": 8,
+          "avgCodingAttemptsPerSubfn": 2.5,
+          "durationSec": 1800.05,
+          "steps": 147,
+          "cacheHitRatePct": 75.37,
+          "outputTokens": 107667,
+          "totalTokens": 2817465,
+          "modelsUsed": {
+            "cx/gpt-6-luna(xhigh)": {
+              "steps": 147,
+              "uncachedInputTokens": 667558,
+              "cacheReadTokens": 2042240,
+              "outputTokens": 107667,
+              "totalTokens": 2817465,
+              "costUsd": 0.1410117
+            }
+          },
+          "nonLunaModels": [],
+          "liquidCalls": 0,
+          "liquidUsd": 0,
+          "totalUsd": 0.1410117,
+          "controlPlane": {
+            "actions": 0,
+            "escalations": 0,
+            "abstentionStops": 0,
+            "byTier": {}
+          },
+          "decisionsSummary": [
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": null,
+              "rawTop": null,
+              "conf": 0,
+              "abstained": false
+            }
+          ],
+          "anomalies": [
+            {
+              "severity": "CRITICAL",
+              "code": "TIMEOUT",
+              "detail": "Hit 1800.05s timeout at phase=coding, active=scalar_arithmetic"
+            },
+            {
+              "severity": "HIGH",
+              "code": "EXTERNAL_ORACLE_SIM_FAIL",
+              "detail": "EXT_ORACLE_COMPILE_FAIL"
+            },
+            {
+              "severity": "INFO",
+              "code": "SPEC_INGEST_SECTION_CAP",
+              "detail": "ingested_spec.json detected 88 headings in \"NIST_FIPS_186_5_pypdf.txt\" but capped sections[] at 32 (chars=240500)"
+            },
+            {
+              "severity": "MEDIUM",
+              "code": "PRE_TOOL_DENIES",
+              "count": 4,
+              "breakdown": {
+                "apply_patch:Blocked by Contract Lock: \".spec2rtl/info_dictionary.json\" is frozen. Enter Adaptive Refle": 1,
+                "apply_patch:Auditor/Verifier role \"reflection-auditor\" is read-only on code artifacts (\"info_dictionar": 1,
+                "write:Blocked by Contract Lock: \".spec2rtl/info_dictionary.json\" is frozen. Enter Adaptive Refle": 2
+              }
+            },
+            {
+              "severity": "MEDIUM",
+              "code": "STOP_BLOCKS",
+              "count": 1,
+              "reasons": [
+                null
+              ]
+            }
+          ],
+          "extOracleTail": "SOFTWARE.            |\n |                                                                            |\n \\----------------------------------------------------------------------------/\n\n Yosys 0.9 (git sha1 1979e0b)\n\n\n-- Running command `read_verilog -sv \"rtl/scalar_arithmetic.sv\"; hierarchy -check -top dss_ecdsa_top; proc; opt; memory; opt; stat' --\n\n1. Executing Verilog-2005 frontend: rtl/scalar_arithmetic.sv\nParsing SystemVerilog input from `rtl/scalar_arithmetic.sv' to AST representation.\nGenerating RTLIL representation for module `\\scalar_arithmetic'.\nSuccessfully finished Verilog frontend.\n\n2. Executing HIERARCHY pass (managing design hierarchy).\n\nERROR: Module `dss_ecdsa_top' not found!"
+        },
+        {
+          "runId": "fips186_dss_ecdsa_m11",
+          "caseId": "fips186_dss_ecdsa",
+          "shortName": "DSS",
+          "mode": "m11",
+          "phase": "reflection",
+          "timedOut": false,
+          "awaitingHuman": true,
+          "oracleOk": false,
+          "oracleReason": "EXT_ORACLE_COMPILE_FAIL",
+          "simOk": false,
+          "yosysOk": true,
+          "latches": 0,
+          "dff": 106,
+          "cells": 785,
+          "rtlFiles": [
+            "rtl/dss_ecdsa_top.sv",
+            "rtl/ecdsa_sign_core.sv",
+            "rtl/ecdsa_verify_core.sv"
+          ],
+          "planTopModule": "dss_ecdsa_top",
+          "subfunctionsCount": 1,
+          "avgCodingAttemptsPerSubfn": 10,
+          "durationSec": 941.48,
+          "steps": 85,
+          "cacheHitRatePct": 68.44,
+          "outputTokens": 55373,
+          "totalTokens": 1599667,
+          "modelsUsed": {
+            "cx/gpt-6-luna(low)": {
+              "steps": 14,
+              "uncachedInputTokens": 72012,
+              "cacheReadTokens": 134272,
+              "outputTokens": 1543,
+              "totalTokens": 207827,
+              "costUsd": 0.00931542
+            },
+            "cx/gpt-6-luna(medium)": {
+              "steps": 22,
+              "uncachedInputTokens": 133124,
+              "cacheReadTokens": 314112,
+              "outputTokens": 5041,
+              "totalTokens": 452277,
+              "costUsd": 0.01897402
+            },
+            "cx/gpt-6-luna(high)": {
+              "steps": 33,
+              "uncachedInputTokens": 186176,
+              "cacheReadTokens": 415104,
+              "outputTokens": 20350,
+              "totalTokens": 621630,
+              "costUsd": 0.03294364
+            },
+            "cx/gpt-6-luna(xhigh)": {
+              "steps": 16,
+              "uncachedInputTokens": 96086,
+              "cacheReadTokens": 193408,
+              "outputTokens": 28439,
+              "totalTokens": 317933,
+              "costUsd": 0.02576218
+            }
+          },
+          "nonLunaModels": [],
+          "liquidCalls": 10,
+          "liquidUsd": 0.00041619,
+          "totalUsd": 0.08741145,
+          "controlPlane": {
+            "actions": 10,
+            "escalations": 1,
+            "abstentionStops": 0,
+            "byTier": {
+              "economy_low": 1,
+              "economy_medium": 2,
+              "workhorse_high": 4,
+              "frontier_xhigh": 3
+            }
+          },
+          "decisionsSummary": [
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-orchestrator",
+              "tier": "economy_low"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "spec-architect",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "pipeline_datapath",
+              "rawTop": "pipeline_datapath",
+              "conf": 0.7324,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "pipeline_datapath",
+              "rawTop": "pipeline_datapath",
+              "conf": 0.6901,
+              "abstained": false
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "pipeline_datapath",
+              "rawTop": "pipeline_datapath",
+              "conf": 0.6604,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "python-golden-coder",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "logic_mismatch",
+              "rawTop": "logic_mismatch",
+              "conf": 0.2127,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "syntax_unsynthesizable",
+              "rawTop": "syntax_unsynthesizable",
+              "conf": 0.9902,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_3_current",
+              "rawTop": "choice_3_current",
+              "conf": 0.97,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-orchestrator",
+              "tier": "economy_medium"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "python-golden-coder",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "spec-architect",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "D1_subfunction_profile",
+              "choice": "pipeline_datapath",
+              "rawTop": "pipeline_datapath",
+              "conf": 0.6574,
+              "abstained": false
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "python-golden-coder",
+              "tier": "workhorse_high"
+            },
+            {
+              "kind": "CP_compute_allocation",
+              "role": "rtl-workhorse",
+              "tier": "frontier_xhigh"
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "bitwidth_truncation",
+              "rawTop": "bitwidth_truncation",
+              "conf": 0.8141,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_3_current",
+              "rawTop": "choice_3_current",
+              "conf": 0.6575,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "bitwidth_truncation",
+              "rawTop": "bitwidth_truncation",
+              "conf": 0.808,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_3_current",
+              "rawTop": "choice_3_current",
+              "conf": 0.6434,
+              "abstained": false
+            },
+            {
+              "kind": "D2_failure_category",
+              "choice": "bitwidth_truncation",
+              "rawTop": "bitwidth_truncation",
+              "conf": 0.3898,
+              "abstained": false
+            },
+            {
+              "kind": "D3_reflection_route",
+              "choice": "choice_4_human",
+              "rawTop": "choice_3_current",
+              "conf": 0.4295,
+              "abstained": true
+            }
+          ],
+          "anomalies": [
+            {
+              "severity": "HIGH",
+              "code": "HARD_ABSTENTION_STOP",
+              "detail": "awaiting_human=true, last_choice=choice_4_human, last_error=rtl_verify_all (dss_ecdsa_top): ok=false, lint=false, sim=false, yosys=true, quartus=true, latches=0 [rtl_lint] %Warning-UNUSED: rtl/dss_ecdsa_top.sv:89:25: Signal is not used: 'reduce_result' : ... In instance dss_ecdsa_top"
+            },
+            {
+              "severity": "HIGH",
+              "code": "EXTERNAL_ORACLE_SIM_FAIL",
+              "detail": "EXT_ORACLE_COMPILE_FAIL"
+            },
+            {
+              "severity": "INFO",
+              "code": "SPEC_INGEST_SECTION_CAP",
+              "detail": "ingested_spec.json detected 88 headings in \"NIST_FIPS_186_5_pypdf.txt\" but capped sections[] at 32 (chars=240500)"
+            },
+            {
+              "severity": "MEDIUM",
+              "code": "PRE_TOOL_DENIES",
+              "count": 2,
+              "breakdown": {
+                "write:Blocked by Wave DAG Gate: \"ecdsa_sign_verify\" depends on unverified callee(s): ecdsa_sign_": 2
+              }
+            },
+            {
+              "severity": "INFO",
+              "code": "SUBFUNCTION_RETRIES",
+              "subfunction": "dss_ecdsa_top",
+              "wave": 0,
+              "local_retries": 3,
+              "python_retries": 0,
+              "failure_history": [
+                "bitwidth_truncation",
+                "bitwidth_truncation",
+                "bitwidth_truncation"
+              ]
+            }
+          ],
+          "extOracleTail": "                        57\n     $ge                            31\n     $logic_and                      8\n     $logic_not                     22\n     $logic_or                      14\n     $lt                             2\n     $mux                          420\n     $ne                             2\n     $pmux                          44\n     $reduce_bool                    2\n     $reduce_or                     11\n     $shiftx                         2\n     $sub                           37\n\nEnd of script. Logfile hash: b9b73391e9\nCPU: user 1.12s system 0.01s, MEM: 27.60 MB total, 22.23 MB resident\nYosys 0.9 (git sha1 1979e0b)\nTime spent: 24% 6x opt_clean (0 sec), 16% 1x proc_mux (0 sec), ..."
+        }
+      ]
+    },
+    "v1_2_0": {
+      "harnessVersion": "1.2.0",
+      "harnessCommit": "698e617",
+      "codeMode": "on",
+      "decisionModel": "on",
+      "reports": [
+        {
+          "runId": "fips197_aes128_m11",
+          "caseId": "fips197_aes128",
+          "standard": "NIST FIPS 197",
+          "shortName": "AES",
+          "topModule": "aes128_cipher_top",
+          "mode": "m11",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "completedAt": "2026-12-03T11:10:45.496Z",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 796.15,
+          "stdoutBytes": 12030,
+          "stderrTail": "",
+          "phase": "completed",
+          "activeSubfunction": "aes128_cipher_top",
+          "awaitingHuman": false,
+          "humanInterventions": 0,
+          "subfunctionsCount": 3,
+          "avgCodingAttemptsPerSubfn": 5,
+          "allInternalSimVerified": true,
+          "allInternalYosysVerified": true,
+          "subfunctions": [
+            {
+              "name": "aes128_cipher_top",
+              "wave": 1,
+              "calls": [
+                "aes128_round_transform",
+                "aes128_key_expand_step"
+              ],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 34,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 6,
+              "cells": 5329,
+              "codingAttempts": 6,
+              "localRetries": 3,
+              "pythonRetries": 0
+            },
+            {
+              "name": "aes128_round_transform",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 4,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 0,
+              "cells": 4256,
+              "codingAttempts": 6,
+              "localRetries": 0,
+              "pythonRetries": 0
+            },
+            {
+              "name": "aes128_key_expand_step",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 4,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 0,
+              "cells": 1044,
+              "codingAttempts": 3,
+              "localRetries": 0,
+              "pythonRetries": 0
+            }
+          ],
+          "oracle": {
+            "ok": true,
+            "simOk": true,
+            "yosysOk": true,
+            "reason": "EXT_ORACLE_PASS",
+            "latchCount": 0,
+            "dffCount": 6,
+            "cellsTotal": 5329,
+            "rtlFiles": [
+              "rtl/aes128_cipher_top.sv",
+              "rtl/aes128_key_expand_step.sv",
+              "rtl/aes128_round_transform.sv"
+            ]
+          },
+          "cacheHitRatePct": 76.14,
+          "cost": {
+            "llm": {
+              "steps": 48,
+              "parentSteps": 12,
+              "subagentSteps": 36,
+              "uncachedInputTokens": 242913,
+              "cacheReadTokens": 775040,
+              "cacheWriteTokens": 0,
+              "outputTokens": 39334,
+              "totalTokens": 1057287,
+              "costUsd": 0.0517087,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 12,
+                  "uncachedInputTokens": 64989,
+                  "cacheReadTokens": 106496,
+                  "outputTokens": 1371,
+                  "totalTokens": 172856,
+                  "costUsd": 0.00824936
+                },
+                "spec-architect": {
+                  "steps": 3,
+                  "uncachedInputTokens": 11971,
+                  "cacheReadTokens": 34048,
+                  "outputTokens": 1557,
+                  "totalTokens": 47576,
+                  "costUsd": 0.00231608
+                },
+                "python-golden-coder": {
+                  "steps": 18,
+                  "uncachedInputTokens": 80735,
+                  "cacheReadTokens": 296832,
+                  "outputTokens": 13509,
+                  "totalTokens": 391076,
+                  "costUsd": 0.01779632
+                },
+                "rtl-workhorse": {
+                  "steps": 15,
+                  "uncachedInputTokens": 85218,
+                  "cacheReadTokens": 337664,
+                  "outputTokens": 22897,
+                  "totalTokens": 445779,
+                  "costUsd": 0.02334694
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(low)": {
+                  "steps": 12,
+                  "uncachedInputTokens": 64989,
+                  "cacheReadTokens": 106496,
+                  "outputTokens": 1371,
+                  "totalTokens": 172856,
+                  "costUsd": 0.00824936
+                },
+                "cx/gpt-6-luna(high)": {
+                  "steps": 21,
+                  "uncachedInputTokens": 92706,
+                  "cacheReadTokens": 330880,
+                  "outputTokens": 15066,
+                  "totalTokens": 438652,
+                  "costUsd": 0.0201124
+                },
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 15,
+                  "uncachedInputTokens": 85218,
+                  "cacheReadTokens": 337664,
+                  "outputTokens": 22897,
+                  "totalTokens": 445779,
+                  "costUsd": 0.02334694
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 8,
+              "disabledDecisions": 0,
+              "externalCalls": 6,
+              "fastPathCalls": 2,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 6328,
+              "billedCostUsd": 0.00026575,
+              "estimatedLiquidInputTokens": 6328,
+              "estimatedLiquidCostUsd": 0.00026575,
+              "controlPlane": {
+                "actions": 5,
+                "escalations": 0,
+                "abstentionStops": 0,
+                "byTier": {
+                  "economy_low": 1,
+                  "workhorse_high": 2,
+                  "frontier_xhigh": 2
+                }
+              }
+            },
+            "totalBilledCostUsd": 0.05197445,
+            "totalWithProjectedLiquidUsd": 0.05197445
+          },
+          "forensic": {
+            "traceEventsTotal": 120,
+            "toolCounts": {
+              "spec_ingest": 1,
+              "run_code": 42,
+              "subagent": 5,
+              "write": 17,
+              "spec_verify": 5,
+              "send_message": 2,
+              "list_agents": 2,
+              "glob": 4,
+              "python_golden_test": 6,
+              "read": 7,
+              "edit": 1,
+              "wait_agent": 3,
+              "apply_patch": 1,
+              "rtl_verify_all": 4,
+              "vcd_inspect": 1,
+              "rtl_sim": 2,
+              "rtl_lint": 1,
+              "yosys_synth": 2
+            },
+            "preToolDenyCount": 2,
+            "stopBlockCount": 0,
+            "stopAllows": [
+              {
+                "ts": "2026-12-03T11:10:38.189Z",
+                "event": "Stop_Allow",
+                "reason": "completed"
+              }
+            ],
+            "decisionsCount": 13,
+            "lessonsCount": 0,
+            "ingestedSpecSummary": {
+              "spec_path": "NIST.FIPS.197.pdf",
+              "char_count": 152081,
+              "headings_count": 34,
+              "sections_stored": 34,
+              "tables_stored": 8
+            },
+            "anomalies": [
+              {
+                "severity": "INFO",
+                "code": "SPEC_INGEST_SECTION_CAP",
+                "detail": "ingested_spec.json detected 34 headings in \"NIST.FIPS.197.pdf\" but capped sections[] at 34 (chars=152081)"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "PRE_TOOL_DENIES",
+                "count": 2,
+                "breakdown": {
+                  "write:Blocked by Wave DAG Gate: \"aes128_cipher_top\" depends on unverified callee(s): aes128_roun": 2
+                }
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "aes128_cipher_top",
+                "wave": 1,
+                "local_retries": 3,
+                "python_retries": 0,
+                "failure_history": [
+                  "logic_mismatch",
+                  "logic_mismatch",
+                  "logic_mismatch"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "runId": "fips198_hmac_sha256_m11",
+          "caseId": "fips198_hmac_sha256",
+          "standard": "NIST FIPS 198-1 (+ FIPS 180-4)",
+          "shortName": "HMAC",
+          "topModule": "hmac_sha256_top",
+          "mode": "m11",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "completedAt": "2026-12-03T11:57:59.945Z",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 1147.18,
+          "stdoutBytes": 7866,
+          "stderrTail": "",
+          "phase": "completed",
+          "activeSubfunction": "hmac_sha256_top",
+          "awaitingHuman": false,
+          "humanInterventions": 0,
+          "subfunctionsCount": 2,
+          "avgCodingAttemptsPerSubfn": 10,
+          "allInternalSimVerified": true,
+          "allInternalYosysVerified": true,
+          "subfunctions": [
+            {
+              "name": "hmac_sha256_top",
+              "wave": 1,
+              "calls": [
+                "sha256_core"
+              ],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 1029,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 37,
+              "cells": 1898,
+              "codingAttempts": 13,
+              "localRetries": 5,
+              "pythonRetries": 0
+            },
+            {
+              "name": "sha256_core",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 196,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 30,
+              "cells": 1265,
+              "codingAttempts": 7,
+              "localRetries": 0,
+              "pythonRetries": 0
+            }
+          ],
+          "oracle": {
+            "ok": true,
+            "simOk": true,
+            "yosysOk": true,
+            "reason": "EXT_ORACLE_PASS",
+            "latchCount": 0,
+            "dffCount": 37,
+            "cellsTotal": 1898,
+            "rtlFiles": [
+              "rtl/hmac_sha256_top.sv",
+              "rtl/sha256_core.sv"
+            ]
+          },
+          "cacheHitRatePct": 78.21,
+          "cost": {
+            "llm": {
+              "steps": 40,
+              "parentSteps": 9,
+              "subagentSteps": 31,
+              "uncachedInputTokens": 181154,
+              "cacheReadTokens": 650240,
+              "cacheWriteTokens": 0,
+              "outputTokens": 55562,
+              "totalTokens": 886956,
+              "costUsd": 0.0523988,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 9,
+                  "uncachedInputTokens": 44952,
+                  "cacheReadTokens": 77824,
+                  "outputTokens": 885,
+                  "totalTokens": 123661,
+                  "costUsd": 0.00571594
+                },
+                "spec-architect": {
+                  "steps": 4,
+                  "uncachedInputTokens": 14277,
+                  "cacheReadTokens": 47616,
+                  "outputTokens": 1711,
+                  "totalTokens": 63604,
+                  "costUsd": 0.00275936
+                },
+                "python-golden-coder": {
+                  "steps": 16,
+                  "uncachedInputTokens": 73569,
+                  "cacheReadTokens": 270592,
+                  "outputTokens": 14232,
+                  "totalTokens": 358393,
+                  "costUsd": 0.01717882
+                },
+                "rtl-workhorse": {
+                  "steps": 11,
+                  "uncachedInputTokens": 48356,
+                  "cacheReadTokens": 254208,
+                  "outputTokens": 38734,
+                  "totalTokens": 341298,
+                  "costUsd": 0.02674468
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(low)": {
+                  "steps": 9,
+                  "uncachedInputTokens": 44952,
+                  "cacheReadTokens": 77824,
+                  "outputTokens": 885,
+                  "totalTokens": 123661,
+                  "costUsd": 0.00571594
+                },
+                "cx/gpt-6-luna(high)": {
+                  "steps": 20,
+                  "uncachedInputTokens": 87846,
+                  "cacheReadTokens": 318208,
+                  "outputTokens": 15943,
+                  "totalTokens": 421997,
+                  "costUsd": 0.01993818
+                },
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 11,
+                  "uncachedInputTokens": 48356,
+                  "cacheReadTokens": 254208,
+                  "outputTokens": 38734,
+                  "totalTokens": 341298,
+                  "costUsd": 0.02674468
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 10,
+              "disabledDecisions": 0,
+              "externalCalls": 8,
+              "fastPathCalls": 2,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 8157,
+              "billedCostUsd": 0.00034243,
+              "estimatedLiquidInputTokens": 8157,
+              "estimatedLiquidCostUsd": 0.00034243,
+              "controlPlane": {
+                "actions": 4,
+                "escalations": 0,
+                "abstentionStops": 0,
+                "byTier": {
+                  "economy_low": 1,
+                  "workhorse_high": 2,
+                  "frontier_xhigh": 1
+                }
+              }
+            },
+            "totalBilledCostUsd": 0.05274123,
+            "totalWithProjectedLiquidUsd": 0.05274123
+          },
+          "forensic": {
+            "traceEventsTotal": 106,
+            "toolCounts": {
+              "run_code": 33,
+              "spec_ingest": 1,
+              "subagent": 3,
+              "write": 19,
+              "spec_verify": 7,
+              "send_message": 2,
+              "read": 6,
+              "python_golden_test": 6,
+              "edit": 7,
+              "grep": 1,
+              "rtl_verify_all": 7,
+              "rtl_lint": 1,
+              "vcd_inspect": 1
+            },
+            "preToolDenyCount": 2,
+            "stopBlockCount": 0,
+            "stopAllows": [
+              {
+                "ts": "2026-12-03T11:57:55.080Z",
+                "event": "Stop_Allow",
+                "reason": "completed"
+              }
+            ],
+            "decisionsCount": 14,
+            "lessonsCount": 0,
+            "ingestedSpecSummary": {
+              "spec_path": "NIST_FIPS_198_1_pypdf.txt",
+              "char_count": 20979,
+              "headings_count": 10,
+              "sections_stored": 10,
+              "tables_stored": 1
+            },
+            "anomalies": [
+              {
+                "severity": "MEDIUM",
+                "code": "PRE_TOOL_DENIES",
+                "count": 2,
+                "breakdown": {
+                  "write:Blocked by Wave DAG Gate: \"hmac_sha256_top\" depends on unverified callee(s): sha256_core.": 2
+                }
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "hmac_sha256_top",
+                "wave": 1,
+                "local_retries": 5,
+                "python_retries": 0,
+                "failure_history": [
+                  "bitwidth_truncation",
+                  "latency_off_by_one",
+                  "bitwidth_truncation",
+                  "syntax_unsynthesizable",
+                  "logic_mismatch"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "runId": "fips186_dss_ecdsa_m11",
+          "caseId": "fips186_dss_ecdsa",
+          "standard": "NIST FIPS 186-5",
+          "shortName": "DSS",
+          "topModule": "dss_ecdsa_top",
+          "mode": "m11",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "completedAt": "2026-12-03T13:02:25.944Z",
+          "exitCode": 124,
+          "timedOut": true,
+          "durationSec": 1800.05,
+          "stdoutBytes": 13105,
+          "stderrTail": "",
+          "phase": "reflection",
+          "activeSubfunction": "dss_ecdsa_top",
+          "awaitingHuman": false,
+          "humanInterventions": 0,
+          "subfunctionsCount": 1,
+          "avgCodingAttemptsPerSubfn": 27,
+          "allInternalSimVerified": false,
+          "allInternalYosysVerified": false,
+          "subfunctions": [
+            {
+              "name": "dss_ecdsa_top",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 41,
+              "lintOk": false,
+              "simOk": false,
+              "synthOk": false,
+              "latches": null,
+              "dff": null,
+              "cells": null,
+              "codingAttempts": 27,
+              "localRetries": 5,
+              "pythonRetries": 0
+            }
+          ],
+          "oracle": {
+            "ok": true,
+            "simOk": true,
+            "yosysOk": true,
+            "reason": "EXT_ORACLE_PASS",
+            "latchCount": 0,
+            "dffCount": 66,
+            "cellsTotal": 580,
+            "rtlFiles": [
+              "rtl/dss_ecdsa_top.sv"
+            ]
+          },
+          "cacheHitRatePct": 74.02,
+          "cost": {
+            "llm": {
+              "steps": 53,
+              "parentSteps": 15,
+              "subagentSteps": 38,
+              "uncachedInputTokens": 374665,
+              "cacheReadTokens": 1067648,
+              "cacheWriteTokens": 0,
+              "outputTokens": 79597,
+              "totalTokens": 1521910,
+              "costUsd": 0.08794148,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 15,
+                  "uncachedInputTokens": 78042,
+                  "cacheReadTokens": 154624,
+                  "outputTokens": 1481,
+                  "totalTokens": 234147,
+                  "costUsd": 0.01009094
+                },
+                "spec-architect": {
+                  "steps": 3,
+                  "uncachedInputTokens": 11978,
+                  "cacheReadTokens": 34432,
+                  "outputTokens": 1731,
+                  "totalTokens": 48141,
+                  "costUsd": 0.00240762
+                },
+                "python-golden-coder": {
+                  "steps": 8,
+                  "uncachedInputTokens": 49780,
+                  "cacheReadTokens": 81536,
+                  "outputTokens": 8043,
+                  "totalTokens": 139359,
+                  "costUsd": 0.00981486
+                },
+                "rtl-workhorse": {
+                  "steps": 22,
+                  "uncachedInputTokens": 177194,
+                  "cacheReadTokens": 649088,
+                  "outputTokens": 60279,
+                  "totalTokens": 886561,
+                  "costUsd": 0.05434978
+                },
+                "reflection-auditor": {
+                  "steps": 5,
+                  "uncachedInputTokens": 57671,
+                  "cacheReadTokens": 147968,
+                  "outputTokens": 8063,
+                  "totalTokens": 213702,
+                  "costUsd": 0.01127828
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(low)": {
+                  "steps": 10,
+                  "uncachedInputTokens": 51287,
+                  "cacheReadTokens": 93056,
+                  "outputTokens": 1063,
+                  "totalTokens": 145406,
+                  "costUsd": 0.00659076
+                },
+                "cx/gpt-6-luna(high)": {
+                  "steps": 11,
+                  "uncachedInputTokens": 61758,
+                  "cacheReadTokens": 115968,
+                  "outputTokens": 9774,
+                  "totalTokens": 187500,
+                  "costUsd": 0.01222248
+                },
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 27,
+                  "uncachedInputTokens": 234865,
+                  "cacheReadTokens": 797056,
+                  "outputTokens": 68342,
+                  "totalTokens": 1100263,
+                  "costUsd": 0.06562806
+                },
+                "cx/gpt-6-luna(medium)": {
+                  "steps": 5,
+                  "uncachedInputTokens": 26755,
+                  "cacheReadTokens": 61568,
+                  "outputTokens": 418,
+                  "totalTokens": 88741,
+                  "costUsd": 0.00350018
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 10,
+              "disabledDecisions": 0,
+              "externalCalls": 9,
+              "fastPathCalls": 1,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 10181,
+              "billedCostUsd": 0.00042753,
+              "estimatedLiquidInputTokens": 10181,
+              "estimatedLiquidCostUsd": 0.00042753,
+              "controlPlane": {
+                "actions": 7,
+                "escalations": 1,
+                "abstentionStops": 0,
+                "byTier": {
+                  "economy_low": 1,
+                  "workhorse_high": 2,
+                  "frontier_xhigh": 3,
+                  "economy_medium": 1
+                }
+              }
+            },
+            "totalBilledCostUsd": 0.08836901,
+            "totalWithProjectedLiquidUsd": 0.08836901
+          },
+          "forensic": {
+            "traceEventsTotal": 129,
+            "toolCounts": {
+              "glob": 1,
+              "run_code": 40,
+              "spec_ingest": 1,
+              "subagent": 5,
+              "write": 12,
+              "spec_verify": 2,
+              "send_message": 3,
+              "read": 16,
+              "python_golden_test": 1,
+              "job_list": 1,
+              "rtl_rag_query": 2,
+              "rtl_verify_all": 4,
+              "edit": 19,
+              "rtl_lint": 1,
+              "vcd_inspect": 2,
+              "rtl_compare_cycles": 2,
+              "list_agents": 1,
+              "apply_patch": 2
+            },
+            "preToolDenyCount": 1,
+            "stopBlockCount": 0,
+            "stopAllows": [],
+            "decisionsCount": 17,
+            "lessonsCount": 0,
+            "ingestedSpecSummary": {
+              "spec_path": "NIST_FIPS_186_5_pypdf.txt",
+              "char_count": 240500,
+              "headings_count": 88,
+              "sections_stored": 88,
+              "tables_stored": 8
+            },
+            "anomalies": [
+              {
+                "severity": "CRITICAL",
+                "code": "TIMEOUT",
+                "detail": "Hit 1800.05s timeout at phase=reflection, active=dss_ecdsa_top"
+              },
+              {
+                "severity": "INFO",
+                "code": "SPEC_INGEST_SECTION_CAP",
+                "detail": "ingested_spec.json detected 88 headings in \"NIST_FIPS_186_5_pypdf.txt\" but capped sections[] at 88 (chars=240500)"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "PRE_TOOL_DENIES",
+                "count": 1,
+                "breakdown": {
+                  "write:Blocked by Progressive Coding Gate (2.1 -> 2.2): Draft .spec2rtl/pseudocode/dss_ecdsa_top.": 1
+                }
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "dss_ecdsa_top",
+                "wave": 0,
+                "local_retries": 5,
+                "python_retries": 0,
+                "failure_history": [
+                  "bitwidth_truncation",
+                  "syntax_unsynthesizable",
+                  "syntax_unsynthesizable",
+                  "bitwidth_truncation",
+                  "bitwidth_truncation"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "v1_3_0": {
+      "harnessVersion": "1.3.0",
+      "harnessCommit": "15e99c8",
+      "codeMode": "on",
+      "decisionModel": "on",
+      "generatedAt": "2026-12-03T16:17:41.082Z",
+      "wallClockSec": 3035.66,
+      "reports": [
+        {
+          "runId": "fips197_aes128_m11",
+          "caseId": "fips197_aes128",
+          "standard": "NIST FIPS 197",
+          "shortName": "AES",
+          "topModule": "aes128_cipher_top",
+          "mode": "m11",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "completedAt": "2026-12-03T15:39:47.288Z",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 755.48,
+          "watchdog": {
+            "dynamicEnabled": true,
+            "timedOut": false,
+            "terminationReason": "NORMAL_EXIT",
+            "initialBudgetSec": 900,
+            "complexityBudgetSec": 1740,
+            "finalBudgetSec": 1740,
+            "hardMaxSec": 2880,
+            "graceGrants": 0,
+            "extensionsCount": 1,
+            "extensionLog": [
+              {
+                "atSec": 45.1,
+                "reason": "stage1_complexity_budget(1740s)",
+                "newBudgetSec": 1740
+              }
+            ],
+            "milestonesUnlocked": [
+              "stage0:ingested",
+              "stage1:contract_locked",
+              "pseudo:aes128_cipher_top",
+              "pseudo:aes128_round_transform",
+              "pseudo:aes128_key_expand_step",
+              "python:aes128_round_transform",
+              "python:aes128_key_expand_step",
+              "python:aes128_cipher_top",
+              "lint:aes128_key_expand_step",
+              "synth0:aes128_key_expand_step",
+              "sim:aes128_key_expand_step",
+              "lint:aes128_round_transform",
+              "synth0:aes128_round_transform",
+              "sim:aes128_round_transform",
+              "lint:aes128_cipher_top",
+              "synth0:aes128_cipher_top",
+              "sim:aes128_cipher_top"
+            ],
+            "idleSecAtExit": 0.2
+          },
+          "stdoutBytes": 10486,
+          "stderrTail": "",
+          "phase": "completed",
+          "activeSubfunction": "aes128_cipher_top",
+          "awaitingHuman": false,
+          "humanInterventions": 0,
+          "subfunctionsCount": 3,
+          "avgCodingAttemptsPerSubfn": 4.67,
+          "allInternalSimVerified": true,
+          "allInternalYosysVerified": true,
+          "subfunctions": [
+            {
+              "name": "aes128_cipher_top",
+              "wave": 1,
+              "calls": [
+                "aes128_round_transform",
+                "aes128_key_expand_step"
+              ],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 61,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 6,
+              "cells": 5283,
+              "codingAttempts": 7,
+              "localRetries": 2,
+              "pythonRetries": 0
+            },
+            {
+              "name": "aes128_round_transform",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 32,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 0,
+              "cells": 4210,
+              "codingAttempts": 5,
+              "localRetries": 1,
+              "pythonRetries": 0
+            },
+            {
+              "name": "aes128_key_expand_step",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 32,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 0,
+              "cells": 1044,
+              "codingAttempts": 2,
+              "localRetries": 0,
+              "pythonRetries": 0
+            }
+          ],
+          "oracle": {
+            "ok": true,
+            "simOk": true,
+            "yosysOk": true,
+            "reason": "EXT_ORACLE_PASS",
+            "latchCount": 0,
+            "dffCount": 6,
+            "cellsTotal": 5283,
+            "rtlFiles": [
+              "rtl/aes128_cipher_top.sv",
+              "rtl/aes128_key_expand_step.sv",
+              "rtl/aes128_round_transform.sv"
+            ]
+          },
+          "cacheHitRatePct": 77.63,
+          "cost": {
+            "llm": {
+              "steps": 54,
+              "parentSteps": 11,
+              "subagentSteps": 43,
+              "uncachedInputTokens": 250068,
+              "cacheReadTokens": 867968,
+              "cacheWriteTokens": 0,
+              "outputTokens": 39680,
+              "totalTokens": 1157716,
+              "costUsd": 0.05352648,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 11,
+                  "uncachedInputTokens": 55947,
+                  "cacheReadTokens": 100864,
+                  "outputTokens": 1232,
+                  "totalTokens": 158043,
+                  "costUsd": 0.00721934
+                },
+                "spec-architect": {
+                  "steps": 3,
+                  "uncachedInputTokens": 19602,
+                  "cacheReadTokens": 23936,
+                  "outputTokens": 1627,
+                  "totalTokens": 45165,
+                  "costUsd": 0.00301306
+                },
+                "python-golden-coder": {
+                  "steps": 26,
+                  "uncachedInputTokens": 108293,
+                  "cacheReadTokens": 525952,
+                  "outputTokens": 19054,
+                  "totalTokens": 653299,
+                  "costUsd": 0.02561582
+                },
+                "rtl-workhorse": {
+                  "steps": 14,
+                  "uncachedInputTokens": 66226,
+                  "cacheReadTokens": 217216,
+                  "outputTokens": 17767,
+                  "totalTokens": 301209,
+                  "costUsd": 0.01767826
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(low)": {
+                  "steps": 11,
+                  "uncachedInputTokens": 55947,
+                  "cacheReadTokens": 100864,
+                  "outputTokens": 1232,
+                  "totalTokens": 158043,
+                  "costUsd": 0.00721934
+                },
+                "cx/gpt-6-luna(high)": {
+                  "steps": 29,
+                  "uncachedInputTokens": 127895,
+                  "cacheReadTokens": 549888,
+                  "outputTokens": 20681,
+                  "totalTokens": 698464,
+                  "costUsd": 0.02862888
+                },
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 14,
+                  "uncachedInputTokens": 66226,
+                  "cacheReadTokens": 217216,
+                  "outputTokens": 17767,
+                  "totalTokens": 301209,
+                  "costUsd": 0.01767826
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 7,
+              "disabledDecisions": 0,
+              "externalCalls": 4,
+              "fastPathCalls": 3,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 2895,
+              "billedCostUsd": 0.00012159,
+              "estimatedLiquidInputTokens": 2895,
+              "estimatedLiquidCostUsd": 0.00012159,
+              "controlPlane": {
+                "actions": 6,
+                "escalations": 0,
+                "abstentionStops": 0,
+                "byTier": {
+                  "economy_low": 1,
+                  "workhorse_high": 2,
+                  "frontier_xhigh": 3
+                }
+              }
+            },
+            "totalBilledCostUsd": 0.05364807,
+            "totalWithProjectedLiquidUsd": 0.05364807
+          },
+          "forensic": {
+            "traceEventsTotal": 137,
+            "toolCounts": {
+              "spec_ingest": 1,
+              "run_code": 46,
+              "subagent": 5,
+              "write": 26,
+              "spec_verify": 3,
+              "send_message": 2,
+              "read": 16,
+              "glob": 1,
+              "python_golden_test": 7,
+              "edit": 3,
+              "wait_agent": 3,
+              "rtl_verify_all": 5,
+              "apply_patch": 1,
+              "rtl_lint": 2
+            },
+            "preToolDenyCount": 2,
+            "stopBlockCount": 0,
+            "stopAllows": [
+              {
+                "ts": "2026-12-03T15:39:40.829Z",
+                "event": "Stop_Allow",
+                "reason": "completed"
+              }
+            ],
+            "decisionsCount": 13,
+            "lessonsCount": 0,
+            "ingestedSpecSummary": {
+              "spec_path": "NIST.FIPS.197.pdf",
+              "char_count": 152081,
+              "headings_count": 34,
+              "sections_stored": 34,
+              "tables_stored": 8
+            },
+            "anomalies": [
+              {
+                "severity": "INFO",
+                "code": "SPEC_INGEST_SECTION_CAP",
+                "detail": "ingested_spec.json detected 34 headings in \"NIST.FIPS.197.pdf\" but capped sections[] at 34 (chars=152081)"
+              },
+              {
+                "severity": "MEDIUM",
+                "code": "PRE_TOOL_DENIES",
+                "count": 2,
+                "breakdown": {
+                  "write:Blocked by Wave DAG Gate: \"aes128_cipher_top\" depends on unverified callee(s): aes128_roun": 2
+                }
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "aes128_cipher_top",
+                "wave": 1,
+                "local_retries": 2,
+                "python_retries": 0,
+                "failure_history": [
+                  "bitwidth_truncation",
+                  "bitwidth_truncation"
+                ]
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "aes128_round_transform",
+                "wave": 0,
+                "local_retries": 1,
+                "python_retries": 0,
+                "failure_history": [
+                  "logic_mismatch"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "runId": "fips198_hmac_sha256_m11",
+          "caseId": "fips198_hmac_sha256",
+          "standard": "NIST FIPS 198-1 (+ FIPS 180-4)",
+          "shortName": "HMAC",
+          "topModule": "hmac_sha256_top",
+          "mode": "m11",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "completedAt": "2026-12-03T15:54:17.139Z",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 867.38,
+          "watchdog": {
+            "dynamicEnabled": true,
+            "timedOut": false,
+            "terminationReason": "NORMAL_EXIT",
+            "initialBudgetSec": 900,
+            "complexityBudgetSec": 1920,
+            "finalBudgetSec": 1920,
+            "hardMaxSec": 2880,
+            "graceGrants": 0,
+            "extensionsCount": 1,
+            "extensionLog": [
+              {
+                "atSec": 51.1,
+                "reason": "stage1_complexity_budget(1920s)",
+                "newBudgetSec": 1920
+              }
+            ],
+            "milestonesUnlocked": [
+              "stage0:ingested",
+              "stage1:contract_locked",
+              "pseudo:hmac_sha256_top",
+              "pseudo:sha256_core",
+              "python:sha256_core",
+              "python:hmac_sha256_top",
+              "lint:sha256_core",
+              "synth0:sha256_core",
+              "sim:sha256_core",
+              "lint:hmac_sha256_top",
+              "synth0:hmac_sha256_top",
+              "sim:hmac_sha256_top"
+            ],
+            "idleSecAtExit": 0.2
+          },
+          "stdoutBytes": 9926,
+          "stderrTail": "",
+          "phase": "completed",
+          "activeSubfunction": "hmac_sha256_top",
+          "awaitingHuman": false,
+          "humanInterventions": 0,
+          "subfunctionsCount": 2,
+          "avgCodingAttemptsPerSubfn": 7,
+          "allInternalSimVerified": true,
+          "allInternalYosysVerified": true,
+          "subfunctions": [
+            {
+              "name": "hmac_sha256_top",
+              "wave": 1,
+              "calls": [
+                "sha256_core"
+              ],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 1561,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 44,
+              "cells": 1911,
+              "codingAttempts": 7,
+              "localRetries": 3,
+              "pythonRetries": 0
+            },
+            {
+              "name": "sha256_core",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 385,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 37,
+              "cells": 1374,
+              "codingAttempts": 7,
+              "localRetries": 1,
+              "pythonRetries": 0
+            }
+          ],
+          "oracle": {
+            "ok": true,
+            "simOk": true,
+            "yosysOk": true,
+            "reason": "EXT_ORACLE_PASS",
+            "latchCount": 0,
+            "dffCount": 44,
+            "cellsTotal": 1911,
+            "rtlFiles": [
+              "rtl/hmac_sha256_top.sv",
+              "rtl/sha256_core.sv"
+            ]
+          },
+          "cacheHitRatePct": 79.07,
+          "cost": {
+            "llm": {
+              "steps": 45,
+              "parentSteps": 11,
+              "subagentSteps": 34,
+              "uncachedInputTokens": 180541,
+              "cacheReadTokens": 682240,
+              "cacheWriteTokens": 0,
+              "outputTokens": 42480,
+              "totalTokens": 905261,
+              "costUsd": 0.0461165,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 11,
+                  "uncachedInputTokens": 40239,
+                  "cacheReadTokens": 115328,
+                  "outputTokens": 1167,
+                  "totalTokens": 156734,
+                  "costUsd": 0.00576068
+                },
+                "spec-architect": {
+                  "steps": 2,
+                  "uncachedInputTokens": 9703,
+                  "cacheReadTokens": 18688,
+                  "outputTokens": 1676,
+                  "totalTokens": 30067,
+                  "costUsd": 0.00199518
+                },
+                "python-golden-coder": {
+                  "steps": 13,
+                  "uncachedInputTokens": 44112,
+                  "cacheReadTokens": 239360,
+                  "outputTokens": 12920,
+                  "totalTokens": 296392,
+                  "costUsd": 0.0132648
+                },
+                "rtl-workhorse": {
+                  "steps": 19,
+                  "uncachedInputTokens": 86487,
+                  "cacheReadTokens": 308864,
+                  "outputTokens": 26717,
+                  "totalTokens": 422068,
+                  "costUsd": 0.02509584
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(low)": {
+                  "steps": 11,
+                  "uncachedInputTokens": 40239,
+                  "cacheReadTokens": 115328,
+                  "outputTokens": 1167,
+                  "totalTokens": 156734,
+                  "costUsd": 0.00576068
+                },
+                "cx/gpt-6-luna(high)": {
+                  "steps": 15,
+                  "uncachedInputTokens": 53815,
+                  "cacheReadTokens": 258048,
+                  "outputTokens": 14596,
+                  "totalTokens": 326459,
+                  "costUsd": 0.01525998
+                },
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 19,
+                  "uncachedInputTokens": 86487,
+                  "cacheReadTokens": 308864,
+                  "outputTokens": 26717,
+                  "totalTokens": 422068,
+                  "costUsd": 0.02509584
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 8,
+              "disabledDecisions": 0,
+              "externalCalls": 7,
+              "fastPathCalls": 1,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 7273,
+              "billedCostUsd": 0.00030535,
+              "estimatedLiquidInputTokens": 7273,
+              "estimatedLiquidCostUsd": 0.00030535,
+              "controlPlane": {
+                "actions": 5,
+                "escalations": 0,
+                "abstentionStops": 0,
+                "byTier": {
+                  "economy_low": 1,
+                  "workhorse_high": 2,
+                  "frontier_xhigh": 2
+                }
+              }
+            },
+            "totalBilledCostUsd": 0.04642185,
+            "totalWithProjectedLiquidUsd": 0.04642185
+          },
+          "forensic": {
+            "traceEventsTotal": 110,
+            "toolCounts": {
+              "glob": 4,
+              "run_code": 36,
+              "spec_ingest": 1,
+              "subagent": 4,
+              "write": 18,
+              "spec_verify": 2,
+              "python_golden_test": 7,
+              "read": 10,
+              "rtl_rag_query": 1,
+              "rtl_verify_all": 6,
+              "vcd_inspect": 3,
+              "edit": 1,
+              "apply_patch": 5
+            },
+            "preToolDenyCount": 2,
+            "stopBlockCount": 0,
+            "stopAllows": [
+              {
+                "ts": "2026-12-03T15:54:14.618Z",
+                "event": "Stop_Allow",
+                "reason": "completed"
+              }
+            ],
+            "decisionsCount": 13,
+            "lessonsCount": 0,
+            "ingestedSpecSummary": {
+              "spec_path": "NIST_FIPS_198_1_pypdf.txt",
+              "char_count": 20979,
+              "headings_count": 10,
+              "sections_stored": 10,
+              "tables_stored": 1
+            },
+            "anomalies": [
+              {
+                "severity": "MEDIUM",
+                "code": "PRE_TOOL_DENIES",
+                "count": 2,
+                "breakdown": {
+                  "write:Blocked by Wave DAG Gate: \"hmac_sha256_top\" depends on unverified callee(s): sha256_core.": 2
+                }
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "hmac_sha256_top",
+                "wave": 1,
+                "local_retries": 3,
+                "python_retries": 0,
+                "failure_history": [
+                  "syntax_unsynthesizable",
+                  "syntax_unsynthesizable",
+                  "syntax_unsynthesizable"
+                ]
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "sha256_core",
+                "wave": 0,
+                "local_retries": 1,
+                "python_retries": 0,
+                "failure_history": [
+                  "x_propagation"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "runId": "fips186_dss_ecdsa_m11",
+          "caseId": "fips186_dss_ecdsa",
+          "standard": "NIST FIPS 186-5",
+          "shortName": "DSS",
+          "topModule": "dss_ecdsa_top",
+          "mode": "m11",
+          "codeMode": "on",
+          "decisionModel": "on",
+          "completedAt": "2026-12-03T16:17:41.080Z",
+          "exitCode": 0,
+          "timedOut": false,
+          "durationSec": 1387.34,
+          "watchdog": {
+            "dynamicEnabled": true,
+            "timedOut": false,
+            "terminationReason": "NORMAL_EXIT",
+            "initialBudgetSec": 900,
+            "complexityBudgetSec": 1140,
+            "finalBudgetSec": 1864,
+            "hardMaxSec": 2880,
+            "graceGrants": 1,
+            "extensionsCount": 5,
+            "extensionLog": [
+              {
+                "atSec": 48.1,
+                "reason": "stage1_complexity_budget(1140s)",
+                "newBudgetSec": 1140
+              },
+              {
+                "atSec": 670.8,
+                "reason": "milestone_lease(lint:dss_ecdsa_top)",
+                "newBudgetSec": 1151
+              },
+              {
+                "atSec": 1152,
+                "reason": "fresh_rtl_last_mile_grace",
+                "newBudgetSec": 1333
+              },
+              {
+                "atSec": 1200.2,
+                "reason": "milestone_lease(synth0:dss_ecdsa_top)",
+                "newBudgetSec": 1681
+              },
+              {
+                "atSec": 1383.6,
+                "reason": "milestone_lease(sim:dss_ecdsa_top)",
+                "newBudgetSec": 1864
+              }
+            ],
+            "milestonesUnlocked": [
+              "stage0:ingested",
+              "stage1:contract_locked",
+              "pseudo:dss_ecdsa_top",
+              "python:dss_ecdsa_top",
+              "lint:dss_ecdsa_top",
+              "synth0:dss_ecdsa_top",
+              "sim:dss_ecdsa_top"
+            ],
+            "idleSecAtExit": 0.2
+          },
+          "stdoutBytes": 13968,
+          "stderrTail": "",
+          "phase": "completed",
+          "activeSubfunction": "dss_ecdsa_top",
+          "awaitingHuman": false,
+          "humanInterventions": 0,
+          "subfunctionsCount": 1,
+          "avgCodingAttemptsPerSubfn": 26,
+          "allInternalSimVerified": true,
+          "allInternalYosysVerified": true,
+          "subfunctions": [
+            {
+              "name": "dss_ecdsa_top",
+              "wave": 0,
+              "calls": [],
+              "pseudoOk": true,
+              "pyOk": true,
+              "vectors": 817,
+              "lintOk": true,
+              "simOk": true,
+              "synthOk": true,
+              "latches": 0,
+              "dff": 29,
+              "cells": 971,
+              "codingAttempts": 26,
+              "localRetries": 12,
+              "pythonRetries": 0
+            }
+          ],
+          "oracle": {
+            "ok": true,
+            "simOk": true,
+            "yosysOk": true,
+            "reason": "EXT_ORACLE_PASS",
+            "latchCount": 0,
+            "dffCount": 29,
+            "cellsTotal": 971,
+            "rtlFiles": [
+              "rtl/dss_ecdsa_top.sv"
+            ]
+          },
+          "cacheHitRatePct": 84.33,
+          "cost": {
+            "llm": {
+              "steps": 57,
+              "parentSteps": 16,
+              "subagentSteps": 41,
+              "uncachedInputTokens": 290021,
+              "cacheReadTokens": 1560704,
+              "cacheWriteTokens": 0,
+              "outputTokens": 79070,
+              "totalTokens": 1929795,
+              "costUsd": 0.08414414,
+              "byRole": {
+                "rtl-orchestrator": {
+                  "steps": 16,
+                  "uncachedInputTokens": 85860,
+                  "cacheReadTokens": 168192,
+                  "outputTokens": 1607,
+                  "totalTokens": 255659,
+                  "costUsd": 0.01107142
+                },
+                "spec-architect": {
+                  "steps": 2,
+                  "uncachedInputTokens": 9806,
+                  "cacheReadTokens": 18816,
+                  "outputTokens": 1660,
+                  "totalTokens": 30282,
+                  "costUsd": 0.00199876
+                },
+                "python-golden-coder": {
+                  "steps": 4,
+                  "uncachedInputTokens": 16654,
+                  "cacheReadTokens": 41728,
+                  "outputTokens": 5747,
+                  "totalTokens": 64129,
+                  "costUsd": 0.00495618
+                },
+                "rtl-workhorse": {
+                  "steps": 35,
+                  "uncachedInputTokens": 177701,
+                  "cacheReadTokens": 1331968,
+                  "outputTokens": 70056,
+                  "totalTokens": 1579725,
+                  "costUsd": 0.06611778
+                }
+              },
+              "byModel": {
+                "cx/gpt-6-luna(low)": {
+                  "steps": 9,
+                  "uncachedInputTokens": 38867,
+                  "cacheReadTokens": 91520,
+                  "outputTokens": 1103,
+                  "totalTokens": 131490,
+                  "costUsd": 0.0053534
+                },
+                "cx/gpt-6-luna(high)": {
+                  "steps": 6,
+                  "uncachedInputTokens": 26460,
+                  "cacheReadTokens": 60544,
+                  "outputTokens": 7407,
+                  "totalTokens": 94411,
+                  "costUsd": 0.00695494
+                },
+                "cx/gpt-6-luna(xhigh)": {
+                  "steps": 35,
+                  "uncachedInputTokens": 177701,
+                  "cacheReadTokens": 1331968,
+                  "outputTokens": 70056,
+                  "totalTokens": 1579725,
+                  "costUsd": 0.06611778
+                },
+                "cx/gpt-6-luna(medium)": {
+                  "steps": 7,
+                  "uncachedInputTokens": 46993,
+                  "cacheReadTokens": 76672,
+                  "outputTokens": 504,
+                  "totalTokens": 124169,
+                  "costUsd": 0.00571802
+                }
+              }
+            },
+            "decisionModel": {
+              "totalDecisions": 23,
+              "disabledDecisions": 0,
+              "externalCalls": 15,
+              "fastPathCalls": 8,
+              "localFallbackCalls": 0,
+              "billedInputTokens": 19803,
+              "billedCostUsd": 0.00083153,
+              "estimatedLiquidInputTokens": 19803,
+              "estimatedLiquidCostUsd": 0.00083153,
+              "controlPlane": {
+                "actions": 6,
+                "escalations": 1,
+                "abstentionStops": 0,
+                "byTier": {
+                  "economy_low": 1,
+                  "workhorse_high": 2,
+                  "frontier_xhigh": 2,
+                  "economy_medium": 1
+                }
+              }
+            },
+            "totalBilledCostUsd": 0.08497567,
+            "totalWithProjectedLiquidUsd": 0.08497567
+          },
+          "forensic": {
+            "traceEventsTotal": 134,
+            "toolCounts": {
+              "spec_ingest": 1,
+              "run_code": 47,
+              "subagent": 4,
+              "write": 12,
+              "spec_verify": 2,
+              "python_golden_test": 1,
+              "send_message": 5,
+              "read": 9,
+              "rtl_rag_query": 2,
+              "rtl_verify_all": 10,
+              "vcd_inspect": 2,
+              "apply_patch": 3,
+              "edit": 15,
+              "rtl_lint": 4,
+              "list_agents": 1,
+              "rtl_status": 1
+            },
+            "preToolDenyCount": 0,
+            "stopBlockCount": 0,
+            "stopAllows": [
+              {
+                "ts": "2026-12-03T16:17:24.335Z",
+                "event": "Stop_Allow",
+                "reason": "completed"
+              }
+            ],
+            "decisionsCount": 29,
+            "lessonsCount": 0,
+            "ingestedSpecSummary": {
+              "spec_path": "NIST_FIPS_186_5_pypdf.txt",
+              "char_count": 240500,
+              "headings_count": 88,
+              "sections_stored": 88,
+              "tables_stored": 8
+            },
+            "anomalies": [
+              {
+                "severity": "INFO",
+                "code": "SPEC_INGEST_SECTION_CAP",
+                "detail": "ingested_spec.json detected 88 headings in \"NIST_FIPS_186_5_pypdf.txt\" but capped sections[] at 88 (chars=240500)"
+              },
+              {
+                "severity": "INFO",
+                "code": "SUBFUNCTION_RETRIES",
+                "subfunction": "dss_ecdsa_top",
+                "wave": 0,
+                "local_retries": 12,
+                "python_retries": 0,
+                "failure_history": [
+                  "syntax_unsynthesizable",
+                  "syntax_unsynthesizable",
+                  "bitwidth_truncation",
+                  "bitwidth_truncation",
+                  "logic_mismatch"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
