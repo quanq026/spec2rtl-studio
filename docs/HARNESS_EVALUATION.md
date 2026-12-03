@@ -52,18 +52,17 @@ Running a brand-new unseen 3-module AXI-Stream + CRC-16 benchmark exposed four g
 
 Raw sanitized telemetry: [docs/data/clean_t4_axis_crc16_summary.json](data/clean_t4_axis_crc16_summary.json).
 
-| Metric | `m00` (`Code=OFF · Dec=OFF`) | `m11` (`Code=ON · Control Plane v2 · v1.1.0`) | Delta (`m11` vs `m00`) |
-|---|---:|---:|---:|
-| **External Oracle (`EXT_ORACLE_PASS`)** | **PASS (`1/1`)** | **PASS (`1/1`)** | **100% Parity (`0` latches)** |
-| **Wall-Clock Time** | `596.49s` (`9.94m`) | **`395.96s` (`6.60m`)** | **`-33.62%` (`1.51×` faster)** |
-| **LLM Steps** | `40` | **`30`** | **`-25.00%`** |
-| **KV-Cache Hit Rate** | `65.67%` | **`71.00%`** | **`+5.33 pts`** |
-| **Output Tokens** | `28,873` | **`18,134`** | **`-37.19%`** |
-| **Total Tokens** | `601,135` | **`540,236`** | **`-10.13%`** |
-| **Liquid (`d1.3-ultra`) Calls / Spend** | `0` / `\$0.000000` | `5` / `\$0.000174` | `0.62%` of total spend |
-| **Total Billed Cost (Single-Tier Luna)** | `\$0.03784` | **`\$0.02809`** | **`-25.77%` cheaper** |
+| Configuration | Code Mode | Decision Control Plane | Oracle (`0` Latches) | Wall-Clock Time (Δ vs `m00`) | Steps | KV-Cache Hit | Output Tokens | Total Tokens | Liquid Spend | Total Cost USD (Δ vs `m00`) |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`m00`** (Baseline) | OFF | OFF | **PASS** | `596.49s` (`0.00%`) | `40` | `65.67%` | `28,873` | `601,135` | `\$0.000000` | `\$0.03784` (`0.00%`) |
+| **`m01`** (Decision Only) | OFF | ON (v2) | **PASS** | **`349.94s` (`-41.33%`)** | `52` | `66.39%` | **`12,870`** | `708,263` | `\$0.000055` | `\$0.03448` (`-8.89%`) |
+| **`m10`** (Code Mode Only) | ON | OFF | **PASS** | `551.03s` (`-7.62%`) | **`16`** | `54.00%` | `28,891` | **`286,528`** | `\$0.000000` | **`\$0.02769` (`-26.83%`)** |
+| **`m11`** (Full Stack `v1.1.0`) | **ON** | **ON (v2)** | **PASS** | **`395.96s` (`-33.62%`)** | `30` | **`71.00%`** | `18,134` | `540,236` | `\$0.000174` | **`\$0.02809` (`-25.77%`)** |
 
-- **Control Plane Tier Distribution (`m11`):** `21/30` steps (`70%`, `338,358` tokens) stayed on Economy tiers (`economy_low` / `economy_medium` / `workhorse_high`); only `9/30` steps (`rtl-workhorse`) ran on `frontier_xhigh`, with `0` escalations and `0` abstention stops.
+- **Orthogonal Gains Confirmed (`4/4` PASS, `0` latches):**
+  - **Decision Control Plane (`m01`)** primarily slashes **wall-clock latency (`-41.33%`)** and **reasoning output tokens (`-55.43%`)** by assigning `low/medium/high` effort to orchestration, architecture, and golden-test roles instead of running static `xhigh` everywhere.
+  - **Code Mode PTC (`m10`)** primarily slashes **step count (`-60.0%`)**, **total tokens (`-52.34%`)**, and **single-tier cost (`-26.83%`)**, but remains slow (`551.03s`) because every step runs at static `xhigh`.
+  - **Combined (`m11`)** captures **both** gains simultaneously (`-33.62%` faster than `m00`, `-28.14%` faster than `m10`, `-25.77%` cheaper than `m00`, highest `71.00%` KV-cache hit rate), while keeping `21/30` steps (`70%`) on Economy tiers (`0` escalations, `0` abstention stops) for multi-model Economy→Frontier deployment.
 
 ---
 

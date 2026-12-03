@@ -91,12 +91,14 @@ All benchmarks below were executed end-to-end in headless mode against **real WS
 | Full Frontier Baseline (`m00`) | 100% Frontier (`gpt-5.6-terra`) | — | — | \$0.66654 | baseline | PASS |
 | **Control Plane v2 Cascade** | **70% Economy (`gpt-6-luna low/med`) + 30% Frontier (`gpt-5.6-terra`)** | **256.99s** | **20** | **\$0.20188** | **-69.71%** | **PASS** |
 
-### 4. Clean Unseen Benchmark — AXI-Stream Zero-Bubble Skid + CRC-16 (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
+### 4. Clean 2×2 Ablation on Unseen Benchmark — AXI-Stream Skid + CRC-16 (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
 
 | Configuration | Wall Time | Delta | Steps | KV-Cache Hit | Output Tokens | Total Cost (USD) | Cost Delta | Oracle |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
 | `m00` (`Code=OFF · Dec=OFF`) | 596.49s | baseline | 40 | 65.67% | 28,873 | \$0.03784 | baseline | PASS (0 latches) |
-| **`m11` (`Code=ON · Control Plane v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
+| `m01` (`Code=OFF · Dec=ON v2`) | **349.94s** | **-41.33%** | 52 | 66.39% | **12,870** | \$0.03448 | -8.89% | PASS (0 latches) |
+| `m10` (`Code=ON · Dec=OFF`) | 551.03s | -7.62% | **16** | 54.00% | 28,891 | **\$0.02769** | **-26.83%** | PASS (0 latches) |
+| **`m11` (`Code=ON · Dec=ON v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
 
 Full raw JSON data and reproduction commands are documented in [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md), and [docs/data/](docs/data/).
 

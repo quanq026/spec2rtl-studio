@@ -57,14 +57,16 @@ Pairing an Economy pool (`cx/gpt-6-luna(low|medium)`) for orchestration and rout
 - **Total Cost**: `$0.20188` vs `$0.66654` full Frontier baseline (**-69.71% cost reduction**)
 - **Result**: `EXT_ORACLE_PASS` (0 latches)
 
-### 5. Clean Unseen Multi-Module Benchmark (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
+### 5. Complete Clean 2×2 Ablation on Unseen Benchmark (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
 
-Fresh apples-to-apples run on the unseen 3-module **AXI-Stream Zero-Bubble Skid Buffer + CRC-16-CCITT Frame Checker** (zero reused prior numbers). Raw telemetry: [docs/data/clean_t4_axis_crc16_summary.json](data/clean_t4_axis_crc16_summary.json); full analysis: [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md).
+Fresh apples-to-apples 4-case matrix on the unseen 3-module **AXI-Stream Zero-Bubble Skid Buffer + CRC-16-CCITT Frame Checker** (zero reused prior numbers). Raw telemetry: [docs/data/clean_t4_axis_crc16_summary.json](data/clean_t4_axis_crc16_summary.json); full analysis: [docs/HARNESS_EVALUATION.md](HARNESS_EVALUATION.md).
 
-| Configuration | Wall Time | Time Delta | Steps | KV-Cache Hit | Output Tokens | Total Tokens | Liquid Spend | Total Cost (USD) | Cost Delta | Oracle |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `m00` (`Code=OFF · Dec=OFF`) | 596.49s | baseline | 40 | 65.67% | 28,873 | 601,135 | \$0.000000 | \$0.03784 | baseline | **PASS (0 latches)** |
-| **`m11` (`Code=ON · Control Plane v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **540,236** | **\$0.000174** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
+| Configuration | Code Mode | Decision | Wall Time | Time Delta | Steps | KV-Cache Hit | Output Tokens | Total Tokens | Liquid Spend | Total Cost (USD) | Cost Delta | Oracle |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `m00` (Baseline) | OFF | OFF | 596.49s | baseline | 40 | 65.67% | 28,873 | 601,135 | \$0.000000 | \$0.03784 | baseline | **PASS (0 latches)** |
+| `m01` (Decision Only) | OFF | ON (v2) | **349.94s** | **-41.33%** | 52 | 66.39% | **12,870** | 708,263 | \$0.000055 | \$0.03448 | -8.89% | **PASS (0 latches)** |
+| `m10` (Code Mode Only) | ON | OFF | 551.03s | -7.62% | **16** | 54.00% | 28,891 | **286,528** | \$0.000000 | **\$0.02769** | **-26.83%** | **PASS (0 latches)** |
+| **`m11` (Full Stack `v1.1.0`)** | **ON** | **ON (v2)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **540,236** | **\$0.000174** | **\$0.02809** | **-25.77%** | **PASS (0 latches)** |
 
 ---
 

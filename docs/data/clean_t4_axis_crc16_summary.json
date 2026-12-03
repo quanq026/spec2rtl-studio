@@ -3,8 +3,8 @@
     "id": "t4_axis_pkt_crc16",
     "name": "AXI-Stream Zero-Bubble Skid Buffer & CRC-16-CCITT Frame Checker (native_sv)",
     "harnessVersion": "1.1.0",
-    "protocol": "Fresh isolated workspace per cell, zero reused telemetry, independent external Verilog oracle + Yosys 0-latch synthesis",
-    "generatedAt": "2026-12-03T08:01:40Z",
+    "protocol": "Complete 2x2 clean ablation in fresh isolated workspaces per cell on commit 49404f0 (zero reused old telemetry), graded by independent external Verilog oracle + Yosys 0-latch synthesis",
+    "generatedAt": "2026-12-03T08:19:00Z",
     "modules": [
       { "name": "crc16_ccitt_byte", "wave": 0, "type": "combinational" },
       { "name": "axis_skid_reg", "wave": 0, "type": "sequential_mealy_valid_ready" },
@@ -13,6 +13,7 @@
   },
   "cells": {
     "m00_off_off": {
+      "caseNumber": 1,
       "label": "Baseline (Code=OFF · Decision=OFF)",
       "codeMode": "off",
       "decisionModel": "off",
@@ -45,10 +46,118 @@
         "crc16_ccitt_byte": { "dff": 0, "cells": 17, "latches": 0 },
         "axis_skid_reg": { "dff": 3, "cells": 18, "latches": 0 },
         "axis_crc16_checker": { "dff": 5, "cells": 45, "latches": 0 }
+      },
+      "deltaVsM00": {
+        "wallTimePct": 0.0,
+        "stepsPct": 0.0,
+        "outputTokensPct": 0.0,
+        "totalTokensPct": 0.0,
+        "cacheHitRatePts": 0.0,
+        "totalCostPct": 0.0
+      }
+    },
+    "m01_off_on_v11": {
+      "caseNumber": 2,
+      "label": "Decision Control Plane v2 Only (Code=OFF · Decision=ON)",
+      "codeMode": "off",
+      "decisionModel": "on",
+      "status": "completed",
+      "externalOracleOk": true,
+      "externalOracleReason": "EXT_ORACLE_PASS",
+      "allSimVerified": true,
+      "allYosysVerified": true,
+      "latches": 0,
+      "durationSec": 349.94,
+      "steps": 52,
+      "parentSteps": 8,
+      "subagentSteps": 44,
+      "cacheHitRatePct": 66.39,
+      "uncachedInputTokens": 233697,
+      "cacheReadTokens": 461696,
+      "outputTokens": 12870,
+      "totalTokens": 708263,
+      "liquidCalls": 2,
+      "liquidCostUsd": 0.00005528,
+      "llmCostUsd": 0.03442166,
+      "totalBilledCostUsd": 0.03447694,
+      "controlPlane": {
+        "actions": 4,
+        "escalations": 0,
+        "abstentionStops": 0,
+        "byTier": {
+          "economy_low": 1,
+          "economy_medium": 1,
+          "workhorse_high": 1,
+          "frontier_xhigh": 1
+        }
+      },
+      "byRoleSteps": {
+        "rtl-orchestrator": 8,
+        "spec-architect": 8,
+        "python-golden-coder": 26,
+        "rtl-workhorse": 10
+      },
+      "yosysStats": {
+        "crc16_ccitt_byte": { "dff": 0, "cells": 17, "latches": 0 },
+        "axis_skid_reg": { "dff": 3, "cells": 18, "latches": 0 },
+        "axis_crc16_checker": { "dff": 5, "cells": 45, "latches": 0 }
+      },
+      "deltaVsM00": {
+        "wallTimePct": -41.33,
+        "stepsPct": 30.0,
+        "outputTokensPct": -55.43,
+        "totalTokensPct": 17.82,
+        "cacheHitRatePts": 0.72,
+        "totalCostPct": -8.89
+      }
+    },
+    "m10_on_off_v11": {
+      "caseNumber": 3,
+      "label": "Code Mode PTC Only (Code=ON · Decision=OFF)",
+      "codeMode": "on",
+      "decisionModel": "off",
+      "status": "completed",
+      "externalOracleOk": true,
+      "externalOracleReason": "EXT_ORACLE_PASS",
+      "allSimVerified": true,
+      "allYosysVerified": true,
+      "latches": 0,
+      "durationSec": 551.03,
+      "steps": 16,
+      "parentSteps": 7,
+      "subagentSteps": 9,
+      "cacheHitRatePct": 54.0,
+      "uncachedInputTokens": 118501,
+      "cacheReadTokens": 139136,
+      "outputTokens": 28891,
+      "totalTokens": 286528,
+      "liquidCalls": 0,
+      "liquidCostUsd": 0,
+      "llmCostUsd": 0.02768696,
+      "totalBilledCostUsd": 0.02768696,
+      "byRoleSteps": {
+        "rtl-orchestrator": 7,
+        "spec-architect": 2,
+        "python-golden-coder": 5,
+        "rtl-workhorse": 2
+      },
+      "yosysStats": {
+        "crc16_ccitt_byte": { "dff": 0, "cells": 17, "latches": 0 },
+        "axis_skid_reg": { "dff": 3, "cells": 19, "latches": 0 },
+        "axis_crc16_checker": { "dff": 5, "cells": 46, "latches": 0 }
+      },
+      "deltaVsM00": {
+        "wallTimePct": -7.62,
+        "stepsPct": -60.0,
+        "outputTokensPct": 0.06,
+        "totalTokensPct": -52.34,
+        "cacheHitRatePts": -11.67,
+        "totalCostPct": -26.83
       }
     },
     "m11_on_on_v11": {
-      "label": "Code Mode + Control Plane v2 + Harness v1.1.0",
+      "caseNumber": 4,
+      "label": "Full Stack: Code Mode + Control Plane v2 + Harness v1.1.0 (Code=ON · Decision=ON)",
       "codeMode": "on",
       "decisionModel": "on",
       "status": "completed",
@@ -91,16 +200,15 @@
         "crc16_ccitt_byte": { "dff": 0, "cells": 17, "latches": 0 },
         "axis_skid_reg": { "dff": 3, "cells": 23, "latches": 0 },
         "axis_crc16_checker": { "dff": 5, "cells": 50, "latches": 0 }
+      },
+      "deltaVsM00": {
+        "wallTimePct": -33.62,
+        "stepsPct": -25.0,
+        "outputTokensPct": -37.19,
+        "totalTokensPct": -10.13,
+        "cacheHitRatePts": 5.33,
+        "totalCostPct": -25.77
       }
     }
-  },
-  "deltaM11VsM00": {
-    "wallTimePct": -33.62,
-    "speedupFactor": 1.51,
-    "stepsPct": -25.0,
-    "outputTokensPct": -37.19,
-    "totalTokensPct": -10.13,
-    "cacheHitRatePts": 5.33,
-    "totalCostPct": -25.77
   }
 }

@@ -91,12 +91,14 @@ Tất cả benchmark đều chạy khép kín ở chế độ headless với **c
 | Full Frontier (`m00`) | 100% Frontier (`gpt-5.6-terra`) | — | — | \$0.66654 | mốc chuẩn | PASS |
 | **Control Plane v2 Cascade** | **70% Economy (`gpt-6-luna low/med`) + 30% Frontier (`gpt-5.6-terra`)** | **256.99s** | **20** | **\$0.20188** | **-69.71%** | **PASS** |
 
-### 4. Benchmark Sạch Trên Bài Toán Mới — AXI-Stream Skid Buffer + CRC-16 (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
+### 4. Ma Trận 2×2 Sạch Trên Bài Toán Mới — AXI-Stream Skid Buffer + CRC-16 (`t4_axis_pkt_crc16`, Harness `v1.1.0`)
 
 | Cấu Hình | Thời Gian | Chênh Lệch | Số Bước | KV-Cache Hit | Output Tokens | Tổng Chi Phí (USD) | Chênh Lệch Chi Phí | Oracle |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
 | `m00` (`Code=OFF · Dec=OFF`) | 596.49s | mốc chuẩn | 40 | 65.67% | 28,873 | \$0.03784 | mốc chuẩn | PASS (0 latch) |
-| **`m11` (`Code=ON · Control Plane v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latch)** |
+| `m01` (`Code=OFF · Dec=ON v2`) | **349.94s** | **-41.33%** | 52 | 66.39% | **12,870** | \$0.03448 | -8.89% | PASS (0 latch) |
+| `m10` (`Code=ON · Dec=OFF`) | 551.03s | -7.62% | **16** | 54.00% | 28,891 | **\$0.02769** | **-26.83%** | PASS (0 latch) |
+| **`m11` (`Code=ON · Dec=ON v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latch)** |
 
 Xem báo cáo, phân tích SOTA Harness và câu lệnh tái lập đầy đủ tại [docs/BENCHMARKS.md](docs/BENCHMARKS.md) và [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md).
 
