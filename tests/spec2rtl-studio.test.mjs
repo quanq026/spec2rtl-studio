@@ -80,9 +80,11 @@ import {
   COMPUTE_TIERS,
   decideComputeAllocation,
   resolveConcreteModelSelection,
+  probeDecisionConnection,
+  maskDecisionKeyHint,
 } from '../src/core/decision-router.mjs';
 import { calculateStepCost, resolveModelPricing, summarizeWorkspaceCost, USAGE_FILE } from '../src/core/cost-tracker.mjs';
-import { expandEffortModelsInYamlBlock } from '../src/host/model-patch.mjs';
+import { expandEffortModelsInYamlBlock, writeExpandedRuntimeModelPatch } from '../src/host/model-patch.mjs';
 import { apply as applyRolePreset } from '../src/host/role-preset.mjs';
 import { importDshDep, resolveDshDepPath } from '../src/host/dsh-resolve.mjs';
 import { parseYosysStatOutput, resolveEdaTool } from '../src/host/eda-runner.mjs';
@@ -1726,6 +1728,12 @@ test('17. Sidebar declutter & capability enablement patch invariants', () => {
     'ui-settings-web-search',
     'ui-schedule',
     'entry-customization',
+    'remote-connection',
+    'ui-agent-team',
+    'agent-team',
+    'tool-agent-team',
+    'ui-settings-session-log',
+    'session-log-deepseek',
   ]) {
     assert.match(webPatch, new RegExp(`- id:\\s*${uiId}\\r?\\n\\s*disabled:\\s*true\\b`), `${uiId} must be disabled in cordis.patch.yml`);
   }
@@ -5619,5 +5627,291 @@ test('35. Harness v1.3.0: Multi-scenario Dynamic Timeout Engine, two-phase fast-
     }
   } finally {
     try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('36. UI Controls, Decision Model Settings, Secret Masking & Live Connection Probe', async () => {
+  // 36.1 probeDecisionConnection honest red/green states across missing key, 401, 200, local_only & custom chat endpoint
+  const missRes = await probeDecisionConnection({
+    driver: 'hybrid',
+    apiUrl: 'https://openrouter.ai/api/alpha/decisions',
+    apiKey: '',
+    fetchImpl: async () => { throw new Error('should not fetch when key missing'); },
+  });
+  assert.equal(missRes.connected, false);
+  assert.equal(missRes.status, 'missing_key');
+  assert.equal(missRes.providerLabel, 'OpenRouter');
+
+  const unauthRes = await probeDecisionConnection({
+    driver: 'hybrid',
+    apiUrl: 'https://openrouter.ai/api/alpha/decisions',
+    apiKey: 'sk-or-v1-badkey123456',
+    fetchImpl: async (url) => {
+      assert.equal(url, 'https://openrouter.ai/api/v1/auth/key');
+      return { ok: false, status: 401, json: async () => ({ error: 'unauthorized' }) };
+    },
+  });
+  assert.equal(unauthRes.connected, false);
+  assert.equal(unauthRes.status, 'invalid_key');
+
+  const okRes = await probeDecisionConnection({
+    driver: 'hybrid',
+    apiUrl: 'https://openrouter.ai/api/alpha/decisions',
+    apiKey: 'sk-or-v1-validkey9999',
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://openrouter.ai/api/v1/auth/key');
+      assert.equal(init.headers.Authorization, 'Bearer sk-or-v1-validkey9999');
+      return { ok: true, status: 200, json: async () => ({ data: { label: 'test' } }) };
+    },
+  });
+  assert.equal(okRes.connected, true);
+  assert.equal(okRes.status, 'connected');
+
+  const localRes = await probeDecisionConnection({ driver: 'calibrated-local' });
+  assert.equal(localRes.connected, false);
+  assert.equal(localRes.status, 'local_only');
+
+  let probedCustomUrl = '';
+  const customRes = await probeDecisionConnection({
+    driver: 'hybrid',
+    apiUrl: 'http://127.0.0.1:8317/v1/chat/completions',
+    apiKey: 'local-tok-123456',
+    fetchImpl: async (url) => {
+      probedCustomUrl = url;
+      return { ok: true, status: 200, json: async () => ({ data: [] }) };
+    },
+  });
+  assert.equal(probedCustomUrl, 'http://127.0.0.1:8317/v1/models');
+  assert.equal(customRes.connected, true);
+  assert.equal(customRes.providerLabel, 'Custom API');
+
+  // 36.2 router.configure dynamically updates driver/model/url/key and clears negative endpoint cache
+  clearDecisionNegativeCache();
+  let calls = 0;
+  const r = createDecisionRouter({
+    driver: 'openrouter',
+    openrouterKey: 'sk-or-v1-initialkey',
+    openrouterModel: 'bad/model',
+    fetchImpl: async (_url, init) => {
+      calls++;
+      const parsed = JSON.parse(init.body);
+      if (parsed.model === 'bad/model') return { ok: false, status: 404, json: async () => ({}) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          model: parsed.model,
+          answers: { D1_subfunction_profile: { choice: 'fsm_control', confidence: 0.91 } },
+        }),
+      };
+    },
+  });
+  const d1Fail = await r.decideSubfunctionProfile({ name: 'ctrl', clock_domain: 'clk', latency_cycles: 1 });
+  assert.equal(d1Fail.driver, 'calibrated-local');
+  assert.equal(calls, 1);
+  r.configure({ model: 'liquid/d1.3-ultra', apiKey: 'sk-or-v1-freshkey1234' });
+  const d1Ok = await r.decideSubfunctionProfile({ name: 'ctrl', clock_domain: 'clk', latency_cycles: 1 });
+  assert.equal(d1Ok.driver, 'openrouter');
+  assert.equal(d1Ok.model, 'liquid/d1.3-ultra');
+  assert.equal(calls, 2);
+
+  // 36.3 Isolated host config persistence + secret masking + /api/rtl-studio/decision-test
+  const wsDir = makeTmpDir('rtl-ui-settings-');
+  const prevCodeEnv = process.env.SPEC2RTL_CODE_MODE;
+  const prevDecEnv = process.env.SPEC2RTL_DECISION_MODEL;
+  const prevDrvEnv = process.env.SPEC2RTL_DECISION_DRIVER;
+  const prevModEnv = process.env.OPENROUTER_DECISION_MODEL;
+  const prevUrlEnv = process.env.OPENROUTER_DECISION_URL;
+  try {
+    delete process.env.SPEC2RTL_CODE_MODE;
+    delete process.env.SPEC2RTL_DECISION_MODEL;
+    delete process.env.SPEC2RTL_DECISION_DRIVER;
+    delete process.env.OPENROUTER_DECISION_MODEL;
+    delete process.env.OPENROUTER_DECISION_URL;
+
+    const settingsFilePath = path.join(wsDir, 'spec2rtl-studio.json');
+    const credentialsFilePath = path.join(wsDir, '.credentials.yaml');
+    fs.writeFileSync(credentialsFilePath, 'OTHER_TOKEN: keep-me\n', 'utf8');
+
+    const mockFetch = async (_url, init) => {
+      const auth = String(init?.headers?.Authorization || '');
+      if (auth === 'Bearer sk-or-v1-secret9876543210') {
+        return { ok: true, status: 200, json: async () => ({ data: { label: 'valid' } }) };
+      }
+      return { ok: false, status: 401, json: async () => ({ error: 'invalid' }) };
+    };
+
+    const routes = new Map();
+    const fakeCtx = {
+      get(name) {
+        if (name === 'workingDirectory') return { defaultDirectory: wsDir, get: () => wsDir, ensure: async () => wsDir };
+        return undefined;
+      },
+      inject(deps, cb) {
+        if (deps.includes('webServer')) cb({ webServer: { register(reg) { routes.set(reg.path, reg); } } });
+      },
+      on() {},
+    };
+
+    applyRtlHost(fakeCtx, {
+      watchWorkspace: wsDir,
+      decisionDriver: 'hybrid',
+      persistSettings: true,
+      settingsFilePath,
+      credentialsFilePath,
+      fetchImpl: mockFetch,
+    });
+
+    const invokeJson = async (routePath, method, payload) => {
+      const handler = routes.get(routePath)?.handler;
+      assert.ok(handler, `${routePath} must be registered`);
+      let status = 0;
+      let out = '';
+      const chunks = payload !== undefined ? [Buffer.from(JSON.stringify(payload))] : [];
+      const req = {
+        method,
+        url: routePath,
+        async *[Symbol.asyncIterator]() {
+          for (const c of chunks) yield c;
+        },
+      };
+      await handler(req, { writeHead(s) { status = s; }, end(b) { out += b || ''; } });
+      return { status, raw: out, body: JSON.parse(out) };
+    };
+
+    // Initially missing key -> red dot (connected: false)
+    const g0 = await invokeJson('/api/rtl-studio/config', 'GET');
+    assert.equal(g0.status, 200);
+    assert.equal(g0.body.featureFlags.decisionConfig.hasApiKey, false);
+    assert.equal(g0.body.featureFlags.decisionConfig.connection.connected, false);
+
+    // Save key + model + toggles -> green dot, secret masked, never leaked in config or snapshot
+    const pSave = await invokeJson('/api/rtl-studio/config', 'POST', {
+      codeMode: true,
+      decisionModel: true,
+      decisionDriver: 'hybrid',
+      decisionModelId: 'liquid/d1.3-ultra',
+      decisionApiUrl: 'https://openrouter.ai/api/alpha/decisions',
+      decisionApiKey: 'sk-or-v1-secret9876543210',
+    });
+    assert.equal(pSave.status, 200);
+    assert.equal(pSave.body.featureFlags.codeMode, true);
+    assert.equal(pSave.body.featureFlags.decisionModel, true);
+    assert.equal(pSave.body.featureFlags.decisionConfig.providerPreset, 'openrouter');
+    assert.equal(pSave.body.featureFlags.decisionConfig.hasApiKey, true);
+    assert.equal(pSave.body.featureFlags.decisionConfig.apiKeyHint, maskDecisionKeyHint('sk-or-v1-secret9876543210'));
+    assert.equal(pSave.body.featureFlags.decisionConfig.connection.connected, true);
+    assert.equal(pSave.raw.includes('secret9876543210'), false, 'Raw API key must NEVER appear in HTTP config response');
+
+    const snapRes = await invokeJson('/api/rtl-studio/snapshot', 'GET');
+    assert.equal(snapRes.status, 200);
+    assert.equal(snapRes.raw.includes('secret9876543210'), false, 'Raw API key must NEVER appear in snapshot response');
+    assert.equal(snapRes.body.featureFlags.decisionConfig.connection.connected, true);
+
+    // Credentials file preserved unrelated keys while writing OPENROUTER_API_KEY
+    const credsText = fs.readFileSync(credentialsFilePath, 'utf8');
+    assert.match(credsText, /OTHER_TOKEN:\s*keep-me/);
+    assert.match(credsText, /OPENROUTER_API_KEY:/);
+
+    // Draft test with invalid key returns connected: false without overwriting saved valid connection
+    const tBad = await invokeJson('/api/rtl-studio/decision-test', 'POST', {
+      driver: 'hybrid',
+      apiUrl: 'https://openrouter.ai/api/alpha/decisions',
+      apiKey: 'sk-or-v1-wrong000000',
+    });
+    assert.equal(tBad.status, 200);
+    assert.equal(tBad.body.connection.connected, false);
+    assert.equal(tBad.body.connection.status, 'invalid_key');
+    assert.equal(tBad.body.featureFlags.decisionConfig.connection.connected, true, 'Draft test must not clobber saved connected state');
+
+    // Fresh host startup reloads persisted settings & credentials cleanly
+    delete process.env.SPEC2RTL_CODE_MODE;
+    delete process.env.SPEC2RTL_DECISION_MODEL;
+    delete process.env.SPEC2RTL_DECISION_DRIVER;
+    delete process.env.OPENROUTER_DECISION_MODEL;
+    delete process.env.OPENROUTER_DECISION_URL;
+    const routes2 = new Map();
+    const fakeCtx2 = {
+      get: fakeCtx.get,
+      inject(deps, cb) {
+        if (deps.includes('webServer')) cb({ webServer: { register(reg) { routes2.set(reg.path, reg); } } });
+      },
+      on() {},
+    };
+    applyRtlHost(fakeCtx2, {
+      watchWorkspace: wsDir,
+      persistSettings: true,
+      settingsFilePath,
+      credentialsFilePath,
+      fetchImpl: mockFetch,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    let out2 = '';
+    await routes2.get('/api/rtl-studio/config').handler(
+      { method: 'GET', url: '/api/rtl-studio/config', async *[Symbol.asyncIterator]() {} },
+      { writeHead() {}, end(b) { out2 += b || ''; } }
+    );
+    const reloaded = JSON.parse(out2);
+    assert.equal(reloaded.featureFlags.codeMode, true);
+    assert.equal(reloaded.featureFlags.decisionModel, true);
+    assert.equal(reloaded.featureFlags.decisionConfig.hasApiKey, true);
+    assert.equal(reloaded.featureFlags.decisionConfig.connection.connected, true);
+
+    // 36.4 Client bundle registers all 3 new native Cordis UI slots, dark-mode tokens & compiles cleanly
+    const pkgRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    new Function(clientSrc); // throws SyntaxError if client.js has any syntax error
+    assert.match(clientSrc, /conversation\.input\.model\.options/);
+    assert.match(clientSrc, /settings\.general\.group/);
+    assert.match(clientSrc, /settings\.models\.footer/);
+    assert.match(clientSrc, /data-rtl-decision-dot/);
+    assert.match(clientSrc, /body\[data-ds-dark-theme\]\s+\.rtl-wf-page/);
+
+    // 36.5 writeExpandedRuntimeModelPatch in web mode keeps model providers but strips ui-theme/ui-chat/ui-settings so theme stays mutable
+    const fakeDesktopPatch = path.join(wsDir, 'desktop.patch.yml');
+    const expandedOut = path.join(wsDir, 'web-model.patch.yml');
+    fs.writeFileSync(
+      fakeDesktopPatch,
+      [
+        '- id: agent-default-model',
+        '  config:',
+        '    model: cx/gpt-6-luna(low)',
+        '- id: ui-theme',
+        '  config:',
+        '    preference: light',
+        '- id: ui-chat',
+        '  config:',
+        '    transcriptView: verbose',
+        '- id: ui-settings',
+        '  config:',
+        '    developerTools: true',
+        '- id: llm-pi-ai',
+        '  config:',
+        '    providers:',
+        '      9router:',
+        '        models:',
+        '          - id: cx/gpt-6-luna(xhigh)',
+        '            name: "cx/gpt-6-luna"',
+        '            input:',
+        '              - text',
+        '            contextWindow: 1000000',
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const writtenPath = writeExpandedRuntimeModelPatch({ desktopPatchPath: fakeDesktopPatch, outPath: expandedOut, mode: 'web' });
+    assert.equal(writtenPath, expandedOut);
+    const emittedYaml = fs.readFileSync(expandedOut, 'utf8');
+    assert.match(emittedYaml, /^- id:\s*agent-default-model\b/m);
+    assert.match(emittedYaml, /id:\s*cx\/gpt-6-luna\(low\)/);
+    assert.doesNotMatch(emittedYaml, /^- id:\s*ui-theme\b/m, 'ui-theme must NOT be copied into CLI --patch overlay');
+    assert.doesNotMatch(emittedYaml, /^- id:\s*ui-chat\b/m, 'ui-chat must NOT be copied into CLI --patch overlay');
+    assert.doesNotMatch(emittedYaml, /^- id:\s*ui-settings\b/m, 'ui-settings must NOT be copied into CLI --patch overlay');
+  } finally {
+    if (prevCodeEnv === undefined) delete process.env.SPEC2RTL_CODE_MODE; else process.env.SPEC2RTL_CODE_MODE = prevCodeEnv;
+    if (prevDecEnv === undefined) delete process.env.SPEC2RTL_DECISION_MODEL; else process.env.SPEC2RTL_DECISION_MODEL = prevDecEnv;
+    if (prevDrvEnv === undefined) delete process.env.SPEC2RTL_DECISION_DRIVER; else process.env.SPEC2RTL_DECISION_DRIVER = prevDrvEnv;
+    if (prevModEnv === undefined) delete process.env.OPENROUTER_DECISION_MODEL; else process.env.OPENROUTER_DECISION_MODEL = prevModEnv;
+    if (prevUrlEnv === undefined) delete process.env.OPENROUTER_DECISION_URL; else process.env.OPENROUTER_DECISION_URL = prevUrlEnv;
+    try { fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });

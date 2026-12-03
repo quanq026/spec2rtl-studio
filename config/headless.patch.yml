@@ -26,6 +26,12 @@
 - id: tool-subagent-fork
   disabled: true
 
+- id: session-log-deepseek
+  disabled: true
+
+- id: agent-team
+  disabled: true
+
 - id: tool-agent-team
   disabled: true
 

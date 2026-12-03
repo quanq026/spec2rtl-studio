@@ -58,6 +58,18 @@
   disabled: true
 - id: entry-customization
   disabled: true
+- id: remote-connection
+  disabled: true
+- id: ui-agent-team
+  disabled: true
+- id: agent-team
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: ui-settings-session-log
+  disabled: true
+- id: session-log-deepseek
+  disabled: true
 
 # ── 3. Mount RTL Studio Host Plugin + 7 Role Presets ──────────────────────────
 - insert:
@@ -71,6 +83,7 @@
         strictDeepSeekOnly: false
         strictMultiagent: true
         decisionDriver: hybrid
+        persistSettings: true
 
     - id: preset-rtl-orchestrator
       name: '@deepseek-ai/dsh-agent-preset'

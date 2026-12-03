@@ -20,8 +20,8 @@ window.__ModuleLoader__.load({
               display: inline-flex; align-items: center; gap: 6px;
               height: 28px; padding: 0 10px;
               border-radius: var(--dsw-radius-sm, 6px);
-              border: 1px solid color-mix(in oklab, var(--dsw-alias-label-primary, #141413) 12%, transparent);
-              background: var(--dsw-alias-bg-base, #fff);
+              border: 1px solid var(--dsw-alias-border-l2, color-mix(in oklab, var(--dsw-alias-label-primary, #141413) 12%, transparent));
+              background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base, #fff));
               color: var(--dsw-alias-label-primary, #141413);
               font: inherit; font-size: 12px; font-weight: 500; line-height: 1.3;
               cursor: pointer; white-space: nowrap;
@@ -59,6 +59,20 @@ window.__ModuleLoader__.load({
               -webkit-font-smoothing: antialiased;
               letter-spacing: -0.005em;
               overflow: hidden;
+            }
+            body[data-ds-dark-theme] .rtl-wf-page {
+              color-scheme: dark;
+              --u-bg: var(--dsw-alias-bg-layer-1, #232324);
+              --u-ground: var(--dsw-alias-bg-base, #151517);
+              --u-accent: #6ea8fe;
+              --u-danger: var(--dsw-alias-state-error-primary, #f25a5a);
+              --u-line: rgba(255, 255, 255, 0.08);
+              --u-border: rgba(255, 255, 255, 0.14);
+              --u-border-strong: rgba(255, 255, 255, 0.26);
+              --u-wire: rgba(255, 255, 255, 0.24);
+              --u-wire-faint: rgba(255, 255, 255, 0.12);
+              --u-dot: rgba(255, 255, 255, 0.16);
+              --u-shadow: 0 1px 2px rgb(0 0 0 / 0.45), 0 10px 24px -12px rgb(0 0 0 / 0.65);
             }
             .rtl-wf-page *, .rtl-wf-page *::before, .rtl-wf-page *::after { box-sizing: border-box; }
 
@@ -524,6 +538,330 @@ window.__ModuleLoader__.load({
               .rtl-wf-page *, .rtl-wf-page *::before, .rtl-wf-page *::after { transition-duration: 0ms !important; animation: none !important; }
               button.loop-pause { display: none; }
             }
+
+            /* Synchronized Spec2RTL Studio switches & Decision Model Settings (DSH semantic tokens) */
+            .rtl-conn-dot {
+              box-sizing: border-box;
+              display: inline-block;
+              flex: none;
+              width: 8px;
+              height: 8px;
+              border-radius: 50%;
+            }
+            .rtl-conn-dot.is-ok {
+              background: var(--dsw-alias-state-success-primary, #12b76a);
+            }
+            .rtl-conn-dot.is-err {
+              background: var(--dsw-alias-state-error-primary, #f04438);
+            }
+
+            /* Composer Model Popover inline switch rows (single <button role="switch">) */
+            .rtl-composer-opt {
+              box-sizing: border-box;
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 10px;
+              width: 100%;
+              height: 34px;
+              padding: 0 8px;
+              border: 0;
+              border-radius: var(--dsw-radius-md, 8px);
+              background: transparent;
+              color: var(--dsw-alias-label-primary, #141413);
+              font: inherit;
+              font-size: 13px;
+              font-weight: 400;
+              line-height: 20px;
+              text-align: start;
+              cursor: pointer;
+            }
+            .rtl-composer-opt:disabled {
+              opacity: 0.5;
+              cursor: default;
+            }
+            .rtl-composer-opt:focus-visible {
+              outline: none;
+              background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.05));
+            }
+            @media (hover: hover) {
+              .rtl-composer-opt:not(:disabled):hover {
+                background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.05));
+              }
+            }
+            .rtl-composer-opt-left {
+              display: inline-flex;
+              align-items: center;
+              gap: 6px;
+              min-width: 0;
+              flex: 1;
+            }
+            .rtl-composer-opt-label {
+              overflow: hidden;
+              white-space: nowrap;
+              text-overflow: ellipsis;
+            }
+            .rtl-composer-opt-right {
+              display: inline-flex;
+              align-items: center;
+              gap: 8px;
+              flex: none;
+            }
+            .rtl-mini-switch {
+              position: relative;
+              display: inline-flex;
+              align-items: center;
+              width: 30px;
+              height: 18px;
+              padding: 2px;
+              border-radius: 999px;
+              background: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.18));
+              transition: background-color 150ms ease;
+              flex: none;
+            }
+            .rtl-mini-switch.is-on {
+              background: var(--dsw-alias-label-primary, #141413);
+            }
+            .rtl-mini-switch-thumb {
+              width: 14px;
+              height: 14px;
+              border-radius: 50%;
+              background: var(--dsw-alias-bg-base, #ffffff);
+              box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+              transform: translateX(0);
+              transition: transform 150ms ease;
+            }
+            .rtl-mini-switch.is-on .rtl-mini-switch-thumb {
+              transform: translateX(12px);
+            }
+
+            /* Settings -> General rows */
+            .rtl-gen-row {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 24px;
+              padding: 14px 0;
+              border-bottom: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+            }
+            .rtl-gen-row:last-child {
+              border-bottom: none;
+            }
+            .rtl-gen-copy {
+              min-width: 0;
+              flex: 1;
+            }
+            .rtl-gen-title {
+              display: inline-flex;
+              align-items: center;
+              gap: 7px;
+              font-size: 14px;
+              line-height: 20px;
+              color: var(--dsw-alias-label-primary, #141413);
+            }
+            .rtl-gen-desc {
+              margin-top: 4px;
+              color: var(--dsw-alias-label-secondary, #6b6b68);
+              font-size: 12px;
+              line-height: 18px;
+            }
+            .rtl-gen-ctrl {
+              display: inline-flex;
+              align-items: center;
+              gap: 10px;
+              flex: none;
+            }
+
+            /* Settings -> Models dedicated Decision Model section */
+            .rtl-dec-section {
+              display: flex;
+              flex-direction: column;
+              gap: 12px;
+              padding-top: 20px;
+              border-top: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.1));
+              color: var(--dsw-alias-label-primary, #141413);
+            }
+            body[data-ds-dark-theme] .rtl-dec-section {
+              color-scheme: dark;
+            }
+            .rtl-dec-heading {
+              margin: 0;
+              font-size: 16px;
+              line-height: 24px;
+              font-weight: 500;
+              color: var(--dsw-alias-label-primary, #141413);
+            }
+            .rtl-dec-intro {
+              margin: -6px 0 2px;
+              font-size: 14px;
+              line-height: 22px;
+              color: var(--dsw-alias-label-tertiary, #7a7a75);
+            }
+            .rtl-dec-card {
+              border: 0.5px solid var(--dsw-alias-settings-card-stroke, rgba(0, 0, 0, 0.12));
+              background: var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-base, #ffffff));
+              border-radius: var(--dsw-radius-xl, 16px);
+              padding: 12px 14px;
+              display: flex;
+              flex-direction: column;
+              gap: 14px;
+            }
+            .rtl-dec-card.is-open {
+              border-color: transparent;
+              background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-1, #f5f5f4));
+              padding: 14px 16px;
+            }
+            .rtl-dec-head {
+              display: flex;
+              align-items: center;
+              gap: 10px;
+              min-height: 28px;
+              flex-wrap: wrap;
+            }
+            .rtl-dec-identity {
+              display: inline-flex;
+              flex-wrap: wrap;
+              align-items: center;
+              gap: 4px 8px;
+              min-width: 0;
+            }
+            .rtl-dec-name {
+              font-size: 14px;
+              line-height: 22px;
+              font-weight: 500;
+              color: var(--dsw-alias-label-primary, #141413);
+            }
+            .rtl-dec-tag {
+              flex: none;
+              padding: 1px 6px;
+              border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16));
+              border-radius: var(--dsw-radius-xs, 4px);
+              font-size: 11px;
+              line-height: 16px;
+              color: var(--dsw-alias-label-secondary, #6b6b68);
+            }
+            .rtl-dec-status {
+              display: inline-flex;
+              align-items: center;
+              gap: 6px;
+              font-size: 12px;
+              line-height: 18px;
+            }
+            .rtl-dec-status.is-ok {
+              color: var(--dsw-alias-state-success-primary, #12b76a);
+            }
+            .rtl-dec-status.is-err {
+              color: var(--dsw-alias-state-error-primary, #f04438);
+            }
+            .rtl-dec-actions {
+              display: inline-flex;
+              align-items: center;
+              gap: 10px;
+              margin-left: auto;
+            }
+            .rtl-dec-submeta {
+              font-size: 12px;
+              line-height: 18px;
+              color: var(--dsw-alias-label-secondary, #6b6b68);
+              margin-top: -8px;
+            }
+            .rtl-dec-form {
+              display: flex;
+              flex-direction: column;
+              gap: 12px;
+            }
+            .rtl-dec-field {
+              display: flex;
+              flex-direction: column;
+              gap: 6px;
+            }
+            .rtl-dec-label {
+              font-size: 12px;
+              line-height: 18px;
+              font-weight: 500;
+              color: var(--dsw-alias-label-secondary, #6b6b68);
+            }
+            .rtl-dec-input,
+            .rtl-dec-select {
+              box-sizing: border-box;
+              width: 100%;
+              height: 36px;
+              padding: 0 10px;
+              border-radius: var(--dsw-radius-md, 8px);
+              border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.16));
+              background: var(--dsw-alias-bg-base, #ffffff);
+              color: var(--dsw-alias-label-primary, #141413);
+              font: inherit;
+              font-size: 13px;
+              line-height: 20px;
+              outline: none;
+            }
+            .rtl-dec-input:focus,
+            .rtl-dec-select:focus {
+              border-color: var(--dsw-alias-label-primary, #141413);
+            }
+            .rtl-dec-key-row {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+            }
+            .rtl-dec-key-row .rtl-dec-input {
+              flex: 1;
+              min-width: 0;
+            }
+            .rtl-dec-footer {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 10px;
+              flex-wrap: wrap;
+              padding-top: 4px;
+            }
+            .rtl-dec-footer-right {
+              display: inline-flex;
+              align-items: center;
+              gap: 8px;
+              margin-left: auto;
+            }
+            .rtl-dec-btn {
+              box-sizing: border-box;
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              gap: 6px;
+              height: 32px;
+              padding: 0 12px;
+              border-radius: var(--dsw-radius-md, 8px);
+              border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.16));
+              background: var(--dsw-alias-bg-base, #ffffff);
+              color: var(--dsw-alias-label-primary, #141413);
+              font: inherit;
+              font-size: 13px;
+              line-height: 18px;
+              cursor: pointer;
+            }
+            .rtl-dec-btn:disabled {
+              opacity: 0.5;
+              cursor: default;
+            }
+            .rtl-dec-btn.is-primary {
+              border-color: transparent;
+              background: var(--dsw-alias-button-primary-fill, #141413);
+              color: var(--dsw-alias-label-primary-foreground, #ffffff);
+            }
+            .rtl-dec-banner {
+              display: inline-flex;
+              align-items: center;
+              gap: 7px;
+              font-size: 12px;
+              line-height: 18px;
+            }
+            .rtl-dec-banner.is-ok {
+              color: var(--dsw-alias-state-success-primary, #12b76a);
+            }
+            .rtl-dec-banner.is-err {
+              color: var(--dsw-alias-state-error-primary, #f04438);
+            }
           `,
         },
       },
@@ -536,6 +874,7 @@ window.__ModuleLoader__.load({
     const Primitives = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const {
       StateDot,
+      Switch,
       IconBranchOutlineRegular,
       IconCloseOutlineRegular,
     } = Primitives;
@@ -728,17 +1067,79 @@ window.__ModuleLoader__.load({
       return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
     }
 
+    function DecisionConnDot({ conn, title }) {
+      const ok = Boolean(conn?.connected);
+      const tip = title || (ok
+        ? `Connected (${conn?.providerLabel || 'OpenRouter'}${conn?.latencyMs ? ` · ${conn.latencyMs}ms` : ''})`
+        : `Not connected (${conn?.message || 'API key missing'})`);
+      return h('span', {
+        className: `rtl-conn-dot ${ok ? 'is-ok' : 'is-err'}`,
+        'data-rtl-decision-dot': ok ? 'connected' : 'disconnected',
+        title: tip,
+        'aria-hidden': 'true',
+      });
+    }
+
+    function StudioSwitch({ checked, disabled, label, onChange, title }) {
+      if (typeof Switch === 'function') {
+        return h(Switch, { checked: Boolean(checked), disabled: Boolean(disabled), label, onChange, title });
+      }
+      return h(
+        'button',
+        {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': Boolean(checked),
+          'aria-label': label,
+          disabled: Boolean(disabled),
+          title,
+          className: `rtl-mini-switch ${checked ? 'is-on' : ''}`,
+          onClick: () => onChange(!checked),
+        },
+        h('span', { className: 'rtl-mini-switch-thumb' })
+      );
+    }
+
     return {
       inject: ['slots', 'layout'],
       apply(ctx) {
         let currentSnap = null;
+        let cachedFeatureFlags = null;
+        let configSavingGlobal = false;
         let connected = false;
         let selectedCwd = '';
         let sessionCwd = '';
         const listeners = new Set();
         const notify = () => { for (const fn of listeners) fn(); };
         const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-        const getStoreState = () => ({ snap: currentSnap, connected, selectedCwd });
+
+        const resolveEffectiveFeatureFlags = () => {
+          const ff = currentSnap?.featureFlags || cachedFeatureFlags;
+          if (ff) return ff;
+          return {
+            codeMode: Boolean(currentSnap?.lockIn?.codeMode),
+            decisionModel: currentSnap?.lockIn?.decisionModel !== false,
+            decisionModelId: currentSnap?.lockIn?.decisionModelId || 'liquid/d1.3-ultra',
+            activeDecisionDriver: currentSnap?.lockIn?.decisionDriver || 'hybrid',
+            decisionConfig: {
+              providerPreset: 'openrouter',
+              driver: 'hybrid',
+              modelId: currentSnap?.lockIn?.decisionModelId || 'liquid/d1.3-ultra',
+              apiUrl: 'https://openrouter.ai/api/alpha/decisions',
+              hasApiKey: false,
+              apiKeyHint: '',
+              connection: { connected: false, status: 'unchecked', providerLabel: 'OpenRouter', message: 'Checking...' },
+            },
+          };
+        };
+
+        const getStoreState = () => ({
+          snap: currentSnap,
+          featureFlags: resolveEffectiveFeatureFlags(),
+          configSaving: configSavingGlobal,
+          connected,
+          selectedCwd,
+        });
 
         let eventSource = null;
         let fallbackTimer = null;
@@ -762,11 +1163,74 @@ window.__ModuleLoader__.load({
           return eff ? `?cwd=${encodeURIComponent(eff)}` : '';
         }
 
+        async function fetchConfigOnce() {
+          try {
+            const res = await fetch('/api/rtl-studio/config', { cache: 'no-store' });
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.featureFlags) {
+                cachedFeatureFlags = data.featureFlags;
+                if (currentSnap) currentSnap = { ...currentSnap, featureFlags: data.featureFlags };
+                notify();
+              }
+            }
+          } catch {
+            // ignore transient startup miss
+          }
+        }
+
+        async function updateStudioConfig(patch) {
+          if (configSavingGlobal) return null;
+          configSavingGlobal = true;
+          notify();
+          try {
+            const res = await fetch('/api/rtl-studio/config', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(patch),
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data?.featureFlags) {
+              cachedFeatureFlags = data.featureFlags;
+              if (currentSnap) currentSnap = { ...currentSnap, featureFlags: data.featureFlags };
+              notify();
+              void fetchSnapshotOnce();
+              return data;
+            }
+            return { ok: false, error: data?.error || `HTTP ${res.status}` };
+          } catch (err) {
+            return { ok: false, error: err?.message || 'Network error' };
+          } finally {
+            configSavingGlobal = false;
+            notify();
+          }
+        }
+
+        async function testDecisionEndpoint(draft) {
+          try {
+            const res = await fetch('/api/rtl-studio/decision-test', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(draft || {}),
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data?.featureFlags) {
+              cachedFeatureFlags = data.featureFlags;
+              if (currentSnap) currentSnap = { ...currentSnap, featureFlags: data.featureFlags };
+              notify();
+            }
+            return data || { ok: false, error: `HTTP ${res.status}` };
+          } catch (err) {
+            return { ok: false, error: err?.message || 'Network error' };
+          }
+        }
+
         async function fetchSnapshotOnce() {
           try {
             const res = await fetch(`/api/rtl-studio/snapshot${buildQuery()}`, { cache: 'no-store' });
             if (res.ok) {
               currentSnap = await res.json();
+              if (currentSnap?.featureFlags) cachedFeatureFlags = currentSnap.featureFlags;
               notify();
             }
           } catch {
@@ -786,6 +1250,7 @@ window.__ModuleLoader__.load({
             eventSource.addEventListener('snapshot', (ev) => {
               try {
                 currentSnap = JSON.parse(ev.data);
+                if (currentSnap?.featureFlags) cachedFeatureFlags = currentSnap.featureFlags;
                 connected = true;
                 notify();
               } catch {
@@ -807,6 +1272,7 @@ window.__ModuleLoader__.load({
 
         ctx.effect(() => {
           sessionCwd = readActiveSidebarCwd();
+          void fetchConfigOnce();
           void fetchSnapshotOnce();
           connectSse();
           let unsubSessions = null;
@@ -892,12 +1358,487 @@ window.__ModuleLoader__.load({
           )
         );
 
+        // 2b. Composer Model Popover toggles (`conversation.input.model.options`): Code Mode + Decision Mode (with green/red dot)
+        function isChildSubagentSlot(props) {
+          try {
+            const addressedChild = props?.useSession?.((snapshot) => snapshot?.subagent !== null);
+            const listedChild = props?.useSessions?.((st) => st?.byId?.[props.sessionId]?.origin === 'subagent');
+            return Boolean(addressedChild || listedChild);
+          } catch {
+            return false;
+          }
+        }
+
+        function ComposerCodeModeRow(props) {
+          if (isChildSubagentSlot(props)) return null;
+          const { featureFlags, configSaving } = useRtlStore();
+          const checked = Boolean(featureFlags?.codeMode);
+          return h(
+            'button',
+            {
+              type: 'button',
+              role: 'switch',
+              'aria-checked': checked,
+              className: 'rtl-composer-opt',
+              'data-rtl-composer-codemode': '1',
+              disabled: Boolean(props?.locked || configSaving),
+              title: 'Toggle Code Mode (Programmatic Tool Calling via run_code)',
+              onClick: () => void updateStudioConfig({ codeMode: !checked }),
+            },
+            h('span', { className: 'rtl-composer-opt-left' }, h('span', { className: 'rtl-composer-opt-label' }, 'Code Mode')),
+            h(
+              'span',
+              { className: 'rtl-composer-opt-right' },
+              h('span', { className: `rtl-mini-switch ${checked ? 'is-on' : ''}`, 'aria-hidden': 'true' }, h('span', { className: 'rtl-mini-switch-thumb' }))
+            )
+          );
+        }
+
+        function ComposerDecisionModeRow(props) {
+          if (isChildSubagentSlot(props)) return null;
+          const { featureFlags, configSaving } = useRtlStore();
+          const checked = Boolean(featureFlags?.decisionModel);
+          const conn = featureFlags?.decisionConfig?.connection;
+          return h(
+            'button',
+            {
+              type: 'button',
+              role: 'switch',
+              'aria-checked': checked,
+              className: 'rtl-composer-opt',
+              'data-rtl-composer-decision': '1',
+              disabled: Boolean(props?.locked || configSaving),
+              title: conn?.connected
+                ? `Decision Mode (${conn.providerLabel || 'OpenRouter'} connected · ${featureFlags?.decisionModelId || 'liquid/d1.3-ultra'})`
+                : `Decision Mode (${conn?.message || 'API key missing'})`,
+              onClick: () => void updateStudioConfig({ decisionModel: !checked }),
+            },
+            h(
+              'span',
+              { className: 'rtl-composer-opt-left' },
+              h('span', { className: 'rtl-composer-opt-label' }, 'Decision Mode'),
+              h(DecisionConnDot, { conn })
+            ),
+            h(
+              'span',
+              { className: 'rtl-composer-opt-right' },
+              h('span', { className: `rtl-mini-switch ${checked ? 'is-on' : ''}`, 'aria-hidden': 'true' }, h('span', { className: 'rtl-mini-switch-thumb' }))
+            )
+          );
+        }
+
+        ctx.slots.inject('conversation.input.model.options', () => {
+          const offCode = ctx.slots.register(
+            { name: 'conversation.input.model.options', id: 'rtl-code-mode', order: 10 },
+            ComposerCodeModeRow
+          );
+          const offDecision = ctx.slots.register(
+            { name: 'conversation.input.model.options', id: 'rtl-decision-mode', order: 20 },
+            ComposerDecisionModeRow
+          );
+          return () => {
+            offCode();
+            offDecision();
+          };
+        });
+
+        // 2c. Settings -> General group (`settings.general.group`): Enable Code Mode & Enable Decision Mode (with live dot)
+        function Spec2RtlGeneralSettingsGroup() {
+          const { featureFlags, configSaving } = useRtlStore();
+          const codeMode = Boolean(featureFlags?.codeMode);
+          const decisionMode = Boolean(featureFlags?.decisionModel);
+          const decCfg = featureFlags?.decisionConfig || {};
+          const conn = decCfg.connection || {};
+          const connText = conn.connected
+            ? `Connected · ${conn.providerLabel || 'OpenRouter'} (${decCfg.modelId || featureFlags?.decisionModelId || 'liquid/d1.3-ultra'})`
+            : `${conn.message || 'API key missing'} — configure under Settings -> Models`;
+
+          return h(
+            'div',
+            { 'data-rtl-general-group': '1' },
+            h(
+              'div',
+              { className: 'rtl-gen-row', 'data-rtl-general-codemode': '1' },
+              h(
+                'div',
+                { className: 'rtl-gen-copy' },
+                h('div', { className: 'rtl-gen-title' }, 'Enable Code Mode'),
+                h('div', { className: 'rtl-gen-desc' }, 'Run sandboxed TypeScript/JS batches (run_code) to cut LLM round trips and token usage.')
+              ),
+              h(
+                'div',
+                { className: 'rtl-gen-ctrl' },
+                h(StudioSwitch, {
+                  checked: codeMode,
+                  disabled: configSaving,
+                  label: 'Enable Code Mode',
+                  onChange: (next) => void updateStudioConfig({ codeMode: next }),
+                })
+              )
+            ),
+            h(
+              'div',
+              { className: 'rtl-gen-row', 'data-rtl-general-decision': '1' },
+              h(
+                'div',
+                { className: 'rtl-gen-copy' },
+                h(
+                  'div',
+                  { className: 'rtl-gen-title' },
+                  h('span', null, 'Enable Decision Mode'),
+                  h(DecisionConnDot, { conn }),
+                  h('span', { className: `rtl-dec-status ${conn.connected ? 'is-ok' : 'is-err'}` }, conn.connected ? 'Connected' : (conn.status === 'local_only' ? 'Local only' : 'Disconnected'))
+                ),
+                h('div', { className: 'rtl-gen-desc' }, `System-1 routing & compute tiering (${connText}).`)
+              ),
+              h(
+                'div',
+                { className: 'rtl-gen-ctrl' },
+                h(DecisionConnDot, { conn }),
+                h(StudioSwitch, {
+                  checked: decisionMode,
+                  disabled: configSaving,
+                  label: 'Enable Decision Mode',
+                  onChange: (next) => void updateStudioConfig({ decisionModel: next }),
+                })
+              )
+            )
+          );
+        }
+
+        ctx.slots.inject('settings.general.group', () =>
+          ctx.slots.register(
+            { name: 'settings.general.group', id: 'spec2rtl-studio', order: 5, label: 'Spec2RTL Studio' },
+            Spec2RtlGeneralSettingsGroup
+          )
+        );
+
+        // 2d. Settings -> Models dedicated Decision Model section (`settings.models.footer`)
+        function Spec2RtlDecisionModelSettings() {
+          const { featureFlags, configSaving } = useRtlStore();
+          const decisionMode = Boolean(featureFlags?.decisionModel);
+          const decCfg = featureFlags?.decisionConfig || {};
+          const conn = decCfg.connection || {};
+
+          const [editing, setEditing] = React.useState(false);
+          const [providerChoice, setProviderChoice] = React.useState('openrouter_decisions');
+          const [apiKeyDraft, setApiKeyDraft] = React.useState('');
+          const [clearKeyFlag, setClearKeyFlag] = React.useState(false);
+          const [modelDraft, setModelDraft] = React.useState(decCfg.modelId || 'liquid/d1.3-ultra');
+          const [urlDraft, setUrlDraft] = React.useState(decCfg.apiUrl || 'https://openrouter.ai/api/alpha/decisions');
+          const [testing, setTesting] = React.useState(false);
+          const [testResult, setTestResult] = React.useState(null);
+          const [saveError, setSaveError] = React.useState('');
+
+          const openEditor = () => {
+            const curUrl = decCfg.apiUrl || 'https://openrouter.ai/api/alpha/decisions';
+            const curDriver = decCfg.driver || 'hybrid';
+            if (curDriver === 'calibrated-local') {
+              setProviderChoice('local');
+            } else if (/openrouter\.ai\/api\/v1\/chat\/completions/i.test(curUrl)) {
+              setProviderChoice('openrouter_chat');
+            } else if (/openrouter\.ai/i.test(curUrl)) {
+              setProviderChoice('openrouter_decisions');
+            } else {
+              setProviderChoice('custom');
+            }
+            setModelDraft(decCfg.modelId || 'liquid/d1.3-ultra');
+            setUrlDraft(curUrl);
+            setApiKeyDraft('');
+            setClearKeyFlag(false);
+            setTestResult(null);
+            setSaveError('');
+            setEditing(true);
+          };
+
+          const onProviderSelect = (nextChoice) => {
+            setProviderChoice(nextChoice);
+            setTestResult(null);
+            if (nextChoice === 'openrouter_decisions') {
+              setUrlDraft('https://openrouter.ai/api/alpha/decisions');
+              if (!modelDraft || modelDraft === 'local-heuristic') setModelDraft('liquid/d1.3-ultra');
+            } else if (nextChoice === 'openrouter_chat') {
+              setUrlDraft('https://openrouter.ai/api/v1/chat/completions');
+              if (!modelDraft || modelDraft === 'local-heuristic') setModelDraft('liquid/lfm-2.5-1.2b-instruct:free');
+            }
+          };
+
+          const resolvedDriver = providerChoice === 'local' ? 'calibrated-local' : 'hybrid';
+          const providerDisplayName =
+            decCfg.providerPreset === 'local'
+              ? 'Local Heuristic'
+              : decCfg.providerPreset === 'custom'
+                ? 'Custom Decision API'
+                : 'OpenRouter';
+
+          const onTest = async () => {
+            setTesting(true);
+            setSaveError('');
+            try {
+              const res = await testDecisionEndpoint({
+                driver: resolvedDriver,
+                apiUrl: urlDraft.trim(),
+                modelId: modelDraft.trim(),
+                ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
+                ...(clearKeyFlag ? { clearApiKey: true } : {}),
+              });
+              setTestResult(res?.connection || { connected: false, message: res?.error || 'Test failed' });
+            } finally {
+              setTesting(false);
+            }
+          };
+
+          const onSave = async () => {
+            setSaveError('');
+            const patch = {
+              decisionDriver: resolvedDriver,
+              decisionModelId: modelDraft.trim() || 'liquid/d1.3-ultra',
+              decisionApiUrl: urlDraft.trim() || 'https://openrouter.ai/api/alpha/decisions',
+              testConnection: true,
+            };
+            if (clearKeyFlag) {
+              patch.clearDecisionApiKey = true;
+            } else if (apiKeyDraft.trim()) {
+              patch.decisionApiKey = apiKeyDraft.trim();
+            }
+            const res = await updateStudioConfig(patch);
+            if (res?.ok) {
+              setEditing(false);
+              setApiKeyDraft('');
+              setClearKeyFlag(false);
+              setTestResult(null);
+            } else {
+              setSaveError(res?.error || 'Failed to save Decision Model settings.');
+            }
+          };
+
+          const statusOk = Boolean(conn.connected);
+          const statusLabel = statusOk
+            ? `Connected${conn.latencyMs ? ` (${conn.latencyMs}ms)` : ''}`
+            : (conn.message || 'API key missing');
+
+          return h(
+            'section',
+            { className: 'rtl-dec-section', 'data-rtl-decision-settings': '1' },
+            h('h2', { className: 'rtl-dec-heading' }, 'Decision Model'),
+            h('p', { className: 'rtl-dec-intro' }, 'Dedicated System-1 routing model (e.g. OpenRouter) used when Decision Mode is enabled.'),
+            h(
+              'div',
+              { className: `rtl-dec-card ${editing ? 'is-open' : ''}` },
+              h(
+                'div',
+                { className: 'rtl-dec-head' },
+                h(
+                  'div',
+                  { className: 'rtl-dec-identity' },
+                  h('span', { className: 'rtl-dec-name' }, providerDisplayName),
+                  h('span', { className: 'rtl-dec-tag' }, 'Decision'),
+                  h(
+                    'span',
+                    { className: `rtl-dec-status ${statusOk ? 'is-ok' : 'is-err'}`, 'data-rtl-decision-status': statusOk ? 'connected' : 'disconnected' },
+                    h(DecisionConnDot, { conn }),
+                    h('span', null, statusLabel)
+                  )
+                ),
+                h(
+                  'div',
+                  { className: 'rtl-dec-actions' },
+                  h(StudioSwitch, {
+                    checked: decisionMode,
+                    disabled: configSaving,
+                    label: 'Enable Decision Mode',
+                    title: statusOk ? 'Decision Model connected' : `Decision Model not connected (${statusLabel})`,
+                    onChange: (next) => void updateStudioConfig({ decisionModel: next }),
+                  }),
+                  !editing
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'rtl-dec-btn',
+                          'data-rtl-decision-edit': '1',
+                          onClick: openEditor,
+                        },
+                        'Edit'
+                      )
+                    : null
+                )
+              ),
+              !editing
+                ? h(
+                    'div',
+                    { className: 'rtl-dec-submeta' },
+                    `Model: ${decCfg.modelId || 'liquid/d1.3-ultra'} · Endpoint: ${decCfg.apiUrl || 'https://openrouter.ai/api/alpha/decisions'}${decCfg.hasApiKey && decCfg.apiKeyHint ? ` · Key: ${decCfg.apiKeyHint}` : ''}`
+                  )
+                : h(
+                    'div',
+                    { className: 'rtl-dec-form', 'data-rtl-decision-editor': '1' },
+                    h(
+                      'label',
+                      { className: 'rtl-dec-field' },
+                      h('span', { className: 'rtl-dec-label' }, 'Provider'),
+                      h(
+                        'select',
+                        {
+                          className: 'rtl-dec-select',
+                          'data-rtl-decision-provider': '1',
+                          value: providerChoice,
+                          onChange: (e) => onProviderSelect(e.target.value),
+                        },
+                        h('option', { value: 'openrouter_decisions' }, 'OpenRouter Decisions API (Recommended)'),
+                        h('option', { value: 'openrouter_chat' }, 'OpenRouter Chat Completions API'),
+                        h('option', { value: 'custom' }, 'Custom OpenAI-Compatible / Decisions Endpoint'),
+                        h('option', { value: 'local' }, 'Local Heuristic Only (Offline)')
+                      )
+                    ),
+                    providerChoice !== 'local'
+                      ? h(
+                          React.Fragment,
+                          null,
+                          h(
+                            'label',
+                            { className: 'rtl-dec-field' },
+                            h('span', { className: 'rtl-dec-label' }, 'API Key'),
+                            h(
+                              'div',
+                              { className: 'rtl-dec-key-row' },
+                              h('input', {
+                                type: 'password',
+                                className: 'rtl-dec-input',
+                                'data-rtl-decision-apikey': '1',
+                                autoComplete: 'off',
+                                value: apiKeyDraft,
+                                placeholder: clearKeyFlag
+                                  ? 'Key will be cleared on Save'
+                                  : (decCfg.hasApiKey ? `Saved (${decCfg.apiKeyHint || '••••'}) — enter new key to replace` : 'sk-or-v1-...'),
+                                onChange: (e) => {
+                                  setApiKeyDraft(e.target.value);
+                                  if (e.target.value) setClearKeyFlag(false);
+                                },
+                              }),
+                              decCfg.hasApiKey && !clearKeyFlag
+                                ? h(
+                                    'button',
+                                    {
+                                      type: 'button',
+                                      className: 'rtl-dec-btn',
+                                      onClick: () => {
+                                        setApiKeyDraft('');
+                                        setClearKeyFlag(true);
+                                      },
+                                    },
+                                    'Clear'
+                                  )
+                                : null
+                            )
+                          ),
+                          h(
+                            'label',
+                            { className: 'rtl-dec-field' },
+                            h('span', { className: 'rtl-dec-label' }, 'Decision Model ID'),
+                            h('input', {
+                              type: 'text',
+                              className: 'rtl-dec-input',
+                              'data-rtl-decision-model': '1',
+                              value: modelDraft,
+                              placeholder: 'liquid/d1.3-ultra',
+                              onChange: (e) => setModelDraft(e.target.value),
+                            })
+                          ),
+                          h(
+                            'label',
+                            { className: 'rtl-dec-field' },
+                            h('span', { className: 'rtl-dec-label' }, 'Endpoint URL'),
+                            h('input', {
+                              type: 'text',
+                              className: 'rtl-dec-input',
+                              'data-rtl-decision-url': '1',
+                              value: urlDraft,
+                              placeholder: 'https://openrouter.ai/api/alpha/decisions',
+                              onChange: (e) => setUrlDraft(e.target.value),
+                            })
+                          )
+                        )
+                      : null,
+                    testResult
+                      ? h(
+                          'div',
+                          { className: `rtl-dec-banner ${testResult.connected ? 'is-ok' : 'is-err'}`, 'data-rtl-decision-test-result': '1' },
+                          h(DecisionConnDot, { conn: testResult }),
+                          h(
+                            'span',
+                            null,
+                            testResult.connected
+                              ? `Connection verified (${testResult.providerLabel || 'API'}${testResult.latencyMs ? ` · ${testResult.latencyMs}ms` : ''})`
+                              : `Connection failed: ${testResult.message || 'Unreachable'}`
+                          )
+                        )
+                      : null,
+                    saveError
+                      ? h('div', { className: 'rtl-dec-banner is-err' }, saveError)
+                      : null,
+                    h(
+                      'div',
+                      { className: 'rtl-dec-footer' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'rtl-dec-btn',
+                          'data-rtl-decision-test-btn': '1',
+                          disabled: testing || configSaving,
+                          onClick: () => void onTest(),
+                        },
+                        testing ? 'Testing...' : 'Test connection'
+                      ),
+                      h(
+                        'div',
+                        { className: 'rtl-dec-footer-right' },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'rtl-dec-btn',
+                            disabled: configSaving,
+                            onClick: () => {
+                              setEditing(false);
+                              setTestResult(null);
+                              setSaveError('');
+                            },
+                          },
+                          'Cancel'
+                        ),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'rtl-dec-btn is-primary',
+                            'data-rtl-decision-save-btn': '1',
+                            disabled: configSaving || testing,
+                            onClick: () => void onSave(),
+                          },
+                          configSaving ? 'Saving...' : 'Save'
+                        )
+                      )
+                    )
+                  )
+            )
+          );
+        }
+
+        ctx.slots.inject('settings.models.footer', () =>
+          ctx.slots.register(
+            { name: 'settings.models.footer', id: 'spec2rtl-decision-model', order: 10 },
+            Spec2RtlDecisionModelSettings
+          )
+        );
+
         // 3. Taste-Skill Schematic Canvas + Asymmetric pElbow Bus + Gradient Comet Ripple
         ctx.slots.inject('main', () =>
           ctx.slots.register(
             { name: 'main', key: PANEL_ID },
             function RtlWorkflowPage() {
-              const { snap, connected: isLive, selectedCwd: curSelectedCwd } = useRtlStore();
+              const { snap, featureFlags, configSaving, connected: isLive, selectedCwd: curSelectedCwd } = useRtlStore();
               const kitchen = snap?.kitchen || {
                 zones: [],
                 nodes: [],
@@ -1173,37 +2114,8 @@ window.__ModuleLoader__.load({
 
               const selectedNode = nodes.find((n) => n.id === selectedNodeId) || nodes[0] || null;
               const edaTools = snap?.edaTools || {};
-              const featureFlags = snap?.featureFlags || {
-                codeMode: Boolean(snap?.lockIn?.codeMode),
-                decisionModel: snap?.lockIn?.decisionModel !== false,
-                decisionModelId: snap?.lockIn?.decisionModelId || 'liquid/d1.3-ultra',
-                activeDecisionDriver: snap?.lockIn?.decisionDriver || 'hybrid',
-              };
               const costSummary = snap?.costSummary || null;
-              const [configSaving, setConfigSaving] = React.useState(false);
-              const toggleFeatureFlag = async (patch) => {
-                if (configSaving) return;
-                setConfigSaving(true);
-                try {
-                  const res = await fetch('/api/rtl-studio/config', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(patch),
-                  });
-                  if (res.ok) {
-                    const data = await res.json();
-                    if (data?.featureFlags && currentSnap) {
-                      currentSnap = { ...currentSnap, featureFlags: data.featureFlags };
-                      notify();
-                    }
-                    void fetchSnapshotOnce();
-                  }
-                } catch {
-                  // Ignore transient toggle error; SSE will resync
-                } finally {
-                  setConfigSaving(false);
-                }
-              };
+              const toggleFeatureFlag = (patch) => updateStudioConfig(patch);
 
               // Hover focus set (connected edges + endpoint nodes)
               const hasHover = Boolean(hoveredNodeId || hoveredEdgeId);
@@ -1408,10 +2320,13 @@ window.__ModuleLoader__.load({
                         className: `rtl-btn ${featureFlags.decisionModel ? 'is-active' : ''}`,
                         'data-rtl-toggle-decision': '1',
                         disabled: configSaving,
-                        title: `Toggle System-1 Decision Model (${featureFlags.decisionModelId || 'liquid/d1.3-ultra'})`,
+                        title: featureFlags.decisionConfig?.connection?.connected
+                          ? `Decision Model connected (${featureFlags.decisionConfig.connection.providerLabel || 'OpenRouter'} · ${featureFlags.decisionModelId || 'liquid/d1.3-ultra'})`
+                          : `Decision Model not connected (${featureFlags.decisionConfig?.connection?.message || 'API key missing'})`,
                         onClick: () => void toggleFeatureFlag({ decisionModel: !featureFlags.decisionModel }),
                       },
-                      `Decision: ${featureFlags.decisionModel ? 'ON' : 'OFF'}`
+                      h(DecisionConnDot, { conn: featureFlags.decisionConfig?.connection }),
+                      h('span', null, `Decision: ${featureFlags.decisionModel ? 'ON' : 'OFF'}`)
                     ),
                     h(
                       'button',

@@ -54,13 +54,189 @@ export const D4_CHOICES = Object.freeze([
   'reflection-auditor',
 ]);
 
-const DEFAULT_OPENROUTER_DECISIONS_URL = 'https://openrouter.ai/api/alpha/decisions';
+export const DEFAULT_OPENROUTER_DECISIONS_URL = 'https://openrouter.ai/api/alpha/decisions';
 const DEFAULT_OPENROUTER_DECISION_MODEL = 'liquid/d1.3-ultra';
 export const DECISION_MODEL_ID = DEFAULT_OPENROUTER_DECISION_MODEL;
 export const LIQUID_D1_3_ULTRA_INPUT_COST_PER_1M = 0.042;
 
 const NEGATIVE_PROBE_TTL_MS = 5 * 60 * 1000;
 const unavailableModelEndpoints = new Map();
+
+export function maskDecisionKeyHint(rawKey) {
+  const s = String(rawKey || '').trim();
+  if (!s) return '';
+  if (s.length <= 10) return '••••';
+  return `${s.slice(0, 6)}••••${s.slice(-4)}`;
+}
+
+function isOpenAiChatUrl(rawUrl) {
+  const u = String(rawUrl || '').trim().replace(/\/+$/, '');
+  return /\/chat\/completions$/i.test(u) || /\/v1$/i.test(u);
+}
+
+function normalizeDecisionEndpointUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!u) return DEFAULT_OPENROUTER_DECISIONS_URL;
+  if (/\/v1\/?$/i.test(u)) return `${u.replace(/\/+$/, '')}/chat/completions`;
+  return u;
+}
+
+function parseJsonObjectFromChatText(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  try {
+    return JSON.parse(s);
+  } catch {
+    const m = s.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    try {
+      return JSON.parse(m[0]);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Live zero-token connectivity & credential probe for the configured System-1 Decision Model provider.
+ * Returns honest `connected: true|false` so UI status dots reflect real reachability & key validity.
+ */
+export async function probeDecisionConnection(options = {}) {
+  const checkedAt = new Date().toISOString();
+  const startedAt = Date.now();
+  const driver = String(options.driver ?? process.env.SPEC2RTL_DECISION_DRIVER ?? DECISION_DRIVERS.HYBRID).trim().toLowerCase();
+  const apiUrl = String(options.apiUrl || options.openrouterUrl || process.env.OPENROUTER_DECISION_URL || DEFAULT_OPENROUTER_DECISIONS_URL).trim();
+  const apiKey = String(
+    options.apiKey !== undefined
+      ? options.apiKey
+      : (options.openrouterKey !== undefined ? options.openrouterKey : (process.env.OPENROUTER_API_KEY ?? ''))
+  ).trim();
+  const fetchFn = options.fetchImpl || globalThis.fetch;
+  const timeoutMs = Math.min(Math.max(500, Number(options.timeoutMs ?? 4500)), 10000);
+
+  if (driver === DECISION_DRIVERS.LOCAL || driver === DECISION_DRIVERS.NONE) {
+    return {
+      ok: false,
+      connected: false,
+      status: 'local_only',
+      providerLabel: 'Local Heuristic',
+      message: 'External API disabled (local heuristic only)',
+      latencyMs: 0,
+      checkedAt,
+    };
+  }
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(apiUrl);
+  } catch {
+    return {
+      ok: false,
+      connected: false,
+      status: 'unreachable',
+      providerLabel: 'Custom API',
+      message: 'Invalid endpoint URL',
+      latencyMs: 0,
+      checkedAt,
+    };
+  }
+
+  const isOpenRouter = /(?:^|\.)openrouter\.ai$/i.test(parsedUrl.hostname);
+  const providerLabel = isOpenRouter ? 'OpenRouter' : 'Custom API';
+
+  if (isOpenRouter && !apiKey) {
+    return {
+      ok: false,
+      connected: false,
+      status: 'missing_key',
+      providerLabel,
+      message: 'API key missing',
+      latencyMs: 0,
+      checkedAt,
+    };
+  }
+
+  if (typeof fetchFn !== 'function') {
+    return {
+      ok: false,
+      connected: false,
+      status: 'unreachable',
+      providerLabel,
+      message: 'Fetch API unavailable',
+      latencyMs: 0,
+      checkedAt,
+    };
+  }
+
+  let probeUrl;
+  if (isOpenRouter) {
+    probeUrl = `${parsedUrl.origin}/api/v1/auth/key`;
+  } else {
+    const clean = apiUrl.replace(/\/+$/, '');
+    if (/\/chat\/completions$/i.test(clean)) {
+      probeUrl = clean.replace(/\/chat\/completions$/i, '/models');
+    } else if (/\/v1$/i.test(clean)) {
+      probeUrl = `${clean}/models`;
+    } else {
+      probeUrl = clean;
+    }
+  }
+
+  const headers = { Accept: 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  try {
+    const res = await fetchFn(probeUrl, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    if (res.status === 200 || (res.ok && !isOpenRouter)) {
+      return {
+        ok: true,
+        connected: true,
+        status: 'connected',
+        providerLabel,
+        message: 'Connected',
+        latencyMs,
+        checkedAt,
+      };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        connected: false,
+        status: apiKey ? 'invalid_key' : 'missing_key',
+        providerLabel,
+        message: apiKey ? `Invalid API key (HTTP ${res.status})` : 'API key missing',
+        latencyMs,
+        checkedAt,
+      };
+    }
+    return {
+      ok: false,
+      connected: false,
+      status: 'unreachable',
+      providerLabel,
+      message: `HTTP ${res.status}`,
+      latencyMs,
+      checkedAt,
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const reason = err?.name === 'TimeoutError' ? 'Request timed out' : (err?.message || 'Network error');
+    return {
+      ok: false,
+      connected: false,
+      status: 'unreachable',
+      providerLabel,
+      message: reason,
+      latencyMs,
+      checkedAt,
+    };
+  }
+}
 
 export function parseToggleFlag(raw, defaultValue = true) {
   if (raw === undefined || raw === null || raw === '') return defaultValue;
@@ -338,10 +514,11 @@ async function queryOpenRouterDecisions(questionSpecs, statePayload, options = {
   const fetchFn = options.fetchImpl || globalThis.fetch;
   if (typeof fetchFn !== 'function') return null;
 
-  const url = options.openrouterUrl || process.env.OPENROUTER_DECISION_URL || DEFAULT_OPENROUTER_DECISIONS_URL;
+  const rawUrl = options.openrouterUrl || process.env.OPENROUTER_DECISION_URL || DEFAULT_OPENROUTER_DECISIONS_URL;
+  const url = normalizeDecisionEndpointUrl(rawUrl);
   const apiKey = options.openrouterKey || process.env.OPENROUTER_API_KEY;
   const model = options.openrouterModel || process.env.OPENROUTER_DECISION_MODEL || DEFAULT_OPENROUTER_DECISION_MODEL;
-  if (!apiKey && !options.openrouterUrl) return null;
+  if (!apiKey && !options.openrouterUrl && !process.env.OPENROUTER_DECISION_URL) return null;
 
   const negKey = `${url}::${model}`;
   const blockedUntil = unavailableModelEndpoints.get(negKey) || 0;
@@ -349,6 +526,7 @@ async function queryOpenRouterDecisions(questionSpecs, statePayload, options = {
     return null;
   }
 
+  const useChatProtocol = isOpenAiChatUrl(rawUrl);
   const questions = {};
   for (const q of questionSpecs) {
     questions[q.id] = {
@@ -360,7 +538,33 @@ async function queryOpenRouterDecisions(questionSpecs, statePayload, options = {
 
   const headers = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const requestBody = JSON.stringify({ model, state: statePayload, questions });
+  const requestBody = useChatProtocol
+    ? JSON.stringify({
+        model,
+        temperature: 0,
+        max_tokens: 220,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are a System-1 hardware routing classifier. Return ONLY a JSON object of the form {"answers":{"<id>":{"choice":"<one allowed choice>","confidence":0.85}}} with no prose.',
+          },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              state: statePayload,
+              questions: questionSpecs.map((q) => ({
+                id: q.id,
+                choices: q.choices,
+                instructions: q.instructions,
+                criteria: q.criteria,
+              })),
+            }),
+          },
+        ],
+      })
+    : JSON.stringify({ model, state: statePayload, questions });
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let shouldRetry = false;
@@ -383,7 +587,12 @@ async function queryOpenRouterDecisions(questionSpecs, statePayload, options = {
         }
       } else {
         const data = await res.json();
-        const answers = data?.answers;
+        let answers = data?.answers;
+        if (useChatProtocol && (!answers || typeof answers !== 'object')) {
+          const content = data?.choices?.[0]?.message?.content;
+          const parsed = parseJsonObjectFromChatText(content);
+          answers = parsed?.answers && typeof parsed.answers === 'object' ? parsed.answers : parsed;
+        }
         if (!answers || typeof answers !== 'object') return null;
 
         const parsedAnswers = {};
@@ -931,10 +1140,25 @@ export function createDecisionRouter(options = {}) {
   const CACHE_MAX = 128;
   const responseCache = new Map();
   let runtimeEnabled = isDecisionModelEnabled(options);
-  const configuredModel = options.openrouterModel || process.env.OPENROUTER_DECISION_MODEL || DEFAULT_OPENROUTER_DECISION_MODEL;
+  let runtimeDriver = String(options.driver ?? process.env.SPEC2RTL_DECISION_DRIVER ?? DECISION_DRIVERS.HYBRID).trim().toLowerCase() || DECISION_DRIVERS.HYBRID;
+  let runtimeModel = String(options.openrouterModel || process.env.OPENROUTER_DECISION_MODEL || DEFAULT_OPENROUTER_DECISION_MODEL).trim() || DEFAULT_OPENROUTER_DECISION_MODEL;
+  let runtimeApiUrl = String(options.openrouterUrl || process.env.OPENROUTER_DECISION_URL || DEFAULT_OPENROUTER_DECISIONS_URL).trim() || DEFAULT_OPENROUTER_DECISIONS_URL;
+  let runtimeApiKey = options.openrouterKey !== undefined ? String(options.openrouterKey || '').trim() : null;
+
+  function effectiveApiKey() {
+    return runtimeApiKey !== null ? runtimeApiKey : String(process.env.OPENROUTER_API_KEY || '').trim();
+  }
 
   function resolveMergedOpts(routeOptions = {}) {
-    const merged = { ...options, ...routeOptions };
+    const key = effectiveApiKey();
+    const merged = {
+      ...options,
+      driver: runtimeDriver,
+      openrouterModel: runtimeModel,
+      openrouterUrl: runtimeApiUrl,
+      ...(key ? { openrouterKey: key } : {}),
+      ...routeOptions,
+    };
     if (routeOptions.enabled === undefined && routeOptions.decisionModel === undefined) {
       merged.enabled = runtimeEnabled;
     }
@@ -952,7 +1176,7 @@ export function createDecisionRouter(options = {}) {
       kind,
       driver: activeDriver,
       requestedDriver: configuredDriver,
-      model: meta.model || configuredModel,
+      model: meta.model || runtimeModel,
       choice: finalChoice,
       rawTopChoice: best.choice,
       confidence: best.confidence,
@@ -1174,7 +1398,7 @@ export function createDecisionRouter(options = {}) {
       estimatedLiquidInputTokens = estimateDecisionPayloadTokens(
         [{ id: kind, choices, instructions: DECISION_INSTRUCTIONS[kind] || kind, criteria: DECISION_CRITERIA[kind] || {} }],
         statePayload,
-        configuredModel
+        runtimeModel
       );
       estimatedLiquidCostUsd = computeLiquidDecisionCostUsd(estimatedLiquidInputTokens);
     }
@@ -1200,10 +1424,59 @@ export function createDecisionRouter(options = {}) {
       return runtimeEnabled;
     },
 
+    configure(patch = {}) {
+      let invalidateCache = false;
+      if (patch.enabled !== undefined) {
+        runtimeEnabled = parseToggleFlag(patch.enabled, runtimeEnabled);
+      }
+      if (typeof patch.driver === 'string' && patch.driver.trim()) {
+        const nextDriver = patch.driver.trim().toLowerCase();
+        if (nextDriver !== runtimeDriver) {
+          runtimeDriver = nextDriver;
+          invalidateCache = true;
+        }
+      }
+      const nextModelRaw = patch.model ?? patch.openrouterModel;
+      if (typeof nextModelRaw === 'string' && nextModelRaw.trim()) {
+        const nextModel = nextModelRaw.trim();
+        if (nextModel !== runtimeModel) {
+          runtimeModel = nextModel;
+          invalidateCache = true;
+        }
+      }
+      const nextUrlRaw = patch.apiUrl ?? patch.openrouterUrl;
+      if (typeof nextUrlRaw === 'string' && nextUrlRaw.trim()) {
+        const nextUrl = nextUrlRaw.trim();
+        if (nextUrl !== runtimeApiUrl) {
+          runtimeApiUrl = nextUrl;
+          invalidateCache = true;
+        }
+      }
+      if (patch.clearApiKey === true) {
+        runtimeApiKey = '';
+        invalidateCache = true;
+      } else {
+        const nextKeyRaw = patch.apiKey !== undefined ? patch.apiKey : patch.openrouterKey;
+        if (typeof nextKeyRaw === 'string' && nextKeyRaw.trim()) {
+          runtimeApiKey = nextKeyRaw.trim();
+          invalidateCache = true;
+        }
+      }
+      if (invalidateCache) {
+        responseCache.clear();
+        unavailableModelEndpoints.clear();
+      }
+      return this.driverInfo();
+    },
+
     driverInfo() {
+      const key = effectiveApiKey();
       return {
         enabled: runtimeEnabled,
-        model: configuredModel,
+        requestedDriver: runtimeDriver,
+        model: runtimeModel,
+        apiUrl: runtimeApiUrl,
+        hasApiKey: Boolean(key),
         activeDriver: resolveDecisionDriver(resolveMergedOpts()),
         abstentionThreshold,
         supportedDrivers: Object.values(DECISION_DRIVERS),
@@ -1308,7 +1581,7 @@ export function createDecisionRouter(options = {}) {
             const estTok = estimateDecisionPayloadTokens(
               [{ id: `d1_${i}`, choices: D1_CHOICES, instructions: DECISION_INSTRUCTIONS.D1_subfunction_profile, criteria: DECISION_CRITERIA.D1_subfunction_profile }],
               statePayload,
-              configuredModel
+              runtimeModel
             );
             const rec = buildRecord('D1_subfunction_profile', D1_CHOICES, probs, DECISION_DRIVERS.LOCAL, configuredDriver, startedAt, routeOptions, {
               estimatedLiquidInputTokens: estTok,

@@ -11,6 +11,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -45,10 +46,13 @@ import {
   hasPipelineStarted,
 } from '../core/engine.mjs';
 import {
+  DEFAULT_OPENROUTER_DECISIONS_URL,
   createDecisionRouter,
   parseToggleFlag,
   isDecisionModelEnabled,
   resolveConcreteModelSelection,
+  maskDecisionKeyHint,
+  probeDecisionConnection,
 } from '../core/decision-router.mjs';
 import { USAGE_FILE, calculateStepCost, summarizeWorkspaceCost } from '../core/cost-tracker.mjs';
 import {
@@ -72,11 +76,82 @@ export const Config = z.object({
   strictMultiagent: z.boolean().default(true),
   decisionDriver: z.string().default(''),
   decisionModel: z.string().default(''),
+  decisionApiUrl: z.string().default(''),
   codeMode: z.string().default(''),
   economyModel: z.string().default(''),
   frontierModel: z.string().default(''),
   watchWorkspace: z.string().default(''),
+  persistSettings: z.boolean().default(false),
+  settingsFilePath: z.string().default(''),
+  credentialsFilePath: z.string().default(''),
 });
+
+function readPersistedStudioSettings(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedStudioSettings(filePath, data) {
+  if (!filePath) return;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    atomicWriteFileSync(filePath, JSON.stringify(data, null, 2) + '\n');
+  } catch {
+    // Never break HTTP config save on filesystem warning
+  }
+}
+
+function readStoredDecisionApiKey(credPath) {
+  if (!credPath || !fs.existsSync(credPath)) return '';
+  try {
+    const raw = fs.readFileSync(credPath, 'utf8');
+    const m = raw.match(/^\s*OPENROUTER_API_KEY\s*:\s*(.+)$/m);
+    if (!m) return '';
+    return m[1].trim().replace(/^['"]|['"]$/g, '');
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredDecisionApiKey(credPath, nextKey) {
+  if (!credPath) return;
+  try {
+    fs.mkdirSync(path.dirname(credPath), { recursive: true });
+    const existing = fs.existsSync(credPath) ? fs.readFileSync(credPath, 'utf8') : '';
+    const lines = existing ? existing.split(/\r?\n/) : [];
+    const keyLineRe = /^\s*OPENROUTER_API_KEY\s*:/;
+    const cleanedKey = String(nextKey || '').trim();
+    const filtered = lines.filter((l, idx) => !(idx === lines.length - 1 && l === '') && !keyLineRe.test(l));
+    if (cleanedKey) {
+      filtered.push(`OPENROUTER_API_KEY: ${JSON.stringify(cleanedKey)}`);
+    }
+    const content = filtered.length > 0 ? filtered.join('\n') + '\n' : '';
+    atomicWriteFileSync(credPath, content);
+    if (process.platform !== 'win32') {
+      try { fs.chmodSync(credPath, 0o600); } catch {}
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function detectDecisionProviderPreset(driver, apiUrl) {
+  const d = String(driver || '').trim().toLowerCase();
+  if (d === 'calibrated-local' || d === 'none') return 'local';
+  const u = String(apiUrl || DEFAULT_OPENROUTER_DECISIONS_URL).trim();
+  try {
+    const host = new URL(u).hostname;
+    if (/(?:^|\.)openrouter\.ai$/i.test(host)) return 'openrouter';
+  } catch {
+    if (/(?:^|[/.])openrouter\.ai(?:\/|$)/i.test(u)) return 'openrouter';
+  }
+  return 'custom';
+}
 
 const ROLE_SET = new Set(KNOWN_ROLES);
 const CONTEXT_SOURCE = { kind: 'rtl-studio' };
@@ -632,18 +707,58 @@ export async function buildStudioSnapshot(cwd, edaStatusPromise, lockInfo, extra
 
 export function apply(ctx, config = {}) {
   const strictDeepSeekOnly = Boolean(config.strictDeepSeekOnly || process.env.SPEC2RTL_STRICT_DEEPSEEK === '1');
-  const decisionDriver = process.env.SPEC2RTL_DECISION_DRIVER || config.decisionDriver || 'hybrid';
+  const persistSettings = Boolean(config.persistSettings);
+  const settingsFilePath = config.settingsFilePath || path.join(os.homedir(), '.dsh', 'spec2rtl-studio.json');
+  const credentialsFilePath = config.credentialsFilePath || path.join(os.homedir(), '.dsh', '.credentials.yaml');
+  const persisted = persistSettings ? readPersistedStudioSettings(settingsFilePath) : {};
+
+  const decisionDriver =
+    process.env.SPEC2RTL_DECISION_DRIVER ||
+    (persistSettings && typeof persisted.decisionDriver === 'string' && persisted.decisionDriver.trim() ? persisted.decisionDriver.trim() : '') ||
+    config.decisionDriver ||
+    'hybrid';
+  const hasExplicitDecisionEnv = process.env.SPEC2RTL_DECISION_MODEL !== undefined && process.env.SPEC2RTL_DECISION_MODEL !== '';
   const initialDecisionEnabled = isDecisionModelEnabled({
-    enabled: config.decisionModel !== '' ? config.decisionModel : undefined,
+    enabled: hasExplicitDecisionEnv
+      ? process.env.SPEC2RTL_DECISION_MODEL
+      : (config.decisionModel !== undefined && config.decisionModel !== ''
+        ? config.decisionModel
+        : (persistSettings && persisted.decisionModel !== undefined ? persisted.decisionModel : undefined)),
     driver: decisionDriver,
   });
+  const hasExplicitCodeEnv = process.env.SPEC2RTL_CODE_MODE !== undefined && process.env.SPEC2RTL_CODE_MODE !== '';
   let codeModeEnabled = parseToggleFlag(
-    process.env.SPEC2RTL_CODE_MODE !== undefined && process.env.SPEC2RTL_CODE_MODE !== ''
+    hasExplicitCodeEnv
       ? process.env.SPEC2RTL_CODE_MODE
-      : config.codeMode,
+      : (config.codeMode !== undefined && config.codeMode !== ''
+        ? config.codeMode
+        : (persistSettings && persisted.codeMode !== undefined ? persisted.codeMode : undefined)),
     false
   );
-  const router = createDecisionRouter({ driver: decisionDriver, enabled: initialDecisionEnabled });
+  const initialDecisionModelId =
+    process.env.OPENROUTER_DECISION_MODEL ||
+    (persistSettings && typeof persisted.decisionModelId === 'string' && persisted.decisionModelId.trim() ? persisted.decisionModelId.trim() : '') ||
+    '';
+  const initialDecisionApiUrl =
+    process.env.OPENROUTER_DECISION_URL ||
+    (persistSettings && typeof persisted.decisionApiUrl === 'string' && persisted.decisionApiUrl.trim() ? persisted.decisionApiUrl.trim() : '') ||
+    config.decisionApiUrl ||
+    DEFAULT_OPENROUTER_DECISIONS_URL;
+  let storedDecisionApiKey = config.credentialsFilePath
+    ? readStoredDecisionApiKey(credentialsFilePath)
+    : ((persistSettings ? readStoredDecisionApiKey(credentialsFilePath) : '') ||
+      String(process.env.OPENROUTER_API_KEY || '').trim());
+  const currentDecisionApiKey = () =>
+    String(storedDecisionApiKey || (persistSettings || config.credentialsFilePath ? '' : (process.env.OPENROUTER_API_KEY || ''))).trim();
+
+  const router = createDecisionRouter({
+    driver: decisionDriver,
+    enabled: initialDecisionEnabled,
+    ...(initialDecisionModelId ? { openrouterModel: initialDecisionModelId } : {}),
+    ...(initialDecisionApiUrl ? { openrouterUrl: initialDecisionApiUrl } : {}),
+    ...(persistSettings ? { openrouterKey: storedDecisionApiKey } : (storedDecisionApiKey ? { openrouterKey: storedDecisionApiKey } : {})),
+    ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
+  });
   const studioEvents = new EventEmitter();
   const trackedCwds = new Set();
   const liveAgentsById = new Map();
@@ -651,8 +766,64 @@ export function apply(ctx, config = {}) {
   const providerCatalogCache = new Map();
   const modelEffortsCache = new Map();
   const agentComputeState = new Map();
-  let economyModelSpec = String(process.env.SPEC2RTL_ECONOMY_MODEL || config.economyModel || '').trim();
-  let frontierModelSpec = String(process.env.SPEC2RTL_FRONTIER_MODEL || config.frontierModel || '').trim();
+  let economyModelSpec = String(
+    process.env.SPEC2RTL_ECONOMY_MODEL ||
+    config.economyModel ||
+    (persistSettings && typeof persisted.economyModel === 'string' ? persisted.economyModel : '') ||
+    ''
+  ).trim();
+  let frontierModelSpec = String(
+    process.env.SPEC2RTL_FRONTIER_MODEL ||
+    config.frontierModel ||
+    (persistSettings && typeof persisted.frontierModel === 'string' ? persisted.frontierModel : '') ||
+    ''
+  ).trim();
+
+  const initialInfo = router.driverInfo();
+  const initialPreset = detectDecisionProviderPreset(initialInfo.requestedDriver, initialInfo.apiUrl);
+  let lastConnectionCheck = {
+    ok: false,
+    connected: false,
+    status: initialPreset === 'local' ? 'local_only' : (initialInfo.hasApiKey ? 'unchecked' : 'missing_key'),
+    providerLabel: initialPreset === 'local' ? 'Local Heuristic' : (initialPreset === 'openrouter' ? 'OpenRouter' : 'Custom API'),
+    message: initialPreset === 'local'
+      ? 'External API disabled (local heuristic only)'
+      : (initialInfo.hasApiKey ? 'Checking connection...' : 'API key missing'),
+    latencyMs: 0,
+    checkedAt: null,
+  };
+
+  const persistCurrentStudioSettings = () => {
+    if (!persistSettings) return;
+    const info = router.driverInfo();
+    writePersistedStudioSettings(settingsFilePath, {
+      codeMode: codeModeEnabled,
+      decisionModel: Boolean(info.enabled),
+      decisionDriver: info.requestedDriver || 'hybrid',
+      decisionModelId: info.model || 'liquid/d1.3-ultra',
+      decisionApiUrl: info.apiUrl || DEFAULT_OPENROUTER_DECISIONS_URL,
+      economyModel: economyModelSpec,
+      frontierModel: frontierModelSpec,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const refreshDecisionConnection = async (overrideOpts = {}, { updateCache = true } = {}) => {
+    const info = router.driverInfo();
+    const probeOpts = {
+      driver: overrideOpts.driver !== undefined ? overrideOpts.driver : info.requestedDriver,
+      apiUrl: overrideOpts.apiUrl !== undefined ? overrideOpts.apiUrl : info.apiUrl,
+      apiKey: overrideOpts.apiKey !== undefined ? overrideOpts.apiKey : currentDecisionApiKey(),
+      model: overrideOpts.model !== undefined ? overrideOpts.model : info.model,
+      ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
+    };
+    const result = await probeDecisionConnection(probeOpts);
+    if (updateCache) {
+      lastConnectionCheck = result;
+      studioEvents.emit('updated', { cwd: lastActiveCwd || process.cwd() });
+    }
+    return result;
+  };
   const appendControlPlaneRecord = (cwd, record) => {
     if (!cwd || !record) return;
     const resolved = path.resolve(cwd);
@@ -1026,11 +1197,22 @@ export function apply(ctx, config = {}) {
 
   const getFeatureFlags = () => {
     const info = router.driverInfo();
+    const providerPreset = detectDecisionProviderPreset(info.requestedDriver, info.apiUrl);
+    const keyVal = currentDecisionApiKey();
     return {
       codeMode: codeModeEnabled,
       decisionModel: Boolean(info.enabled),
       decisionModelId: info.model || 'liquid/d1.3-ultra',
       activeDecisionDriver: info.activeDriver,
+      decisionConfig: {
+        providerPreset,
+        driver: info.requestedDriver || 'hybrid',
+        modelId: info.model || 'liquid/d1.3-ultra',
+        apiUrl: info.apiUrl || DEFAULT_OPENROUTER_DECISIONS_URL,
+        hasApiKey: Boolean(keyVal),
+        apiKeyHint: maskDecisionKeyHint(keyVal),
+        connection: { ...lastConnectionCheck },
+      },
       controlPlane: {
         active: Boolean(info.enabled),
         economyModel: economyModelSpec || null,
@@ -1329,6 +1511,7 @@ export function apply(ctx, config = {}) {
               chunks.push(chunk);
             }
             const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+            let decisionProviderChanged = false;
             if (body.codeMode !== undefined) {
               codeModeEnabled = parseToggleFlag(body.codeMode, codeModeEnabled);
               process.env.SPEC2RTL_CODE_MODE = codeModeEnabled ? 'on' : 'off';
@@ -1339,6 +1522,37 @@ export function apply(ctx, config = {}) {
               router.setEnabled(nextDec);
               process.env.SPEC2RTL_DECISION_MODEL = nextDec ? 'on' : 'off';
             }
+            if (typeof body.decisionDriver === 'string' && body.decisionDriver.trim()) {
+              const nextDriver = body.decisionDriver.trim().toLowerCase();
+              router.configure({ driver: nextDriver });
+              process.env.SPEC2RTL_DECISION_DRIVER = nextDriver;
+              decisionProviderChanged = true;
+            }
+            if (typeof body.decisionModelId === 'string' && body.decisionModelId.trim()) {
+              const nextModelId = body.decisionModelId.trim();
+              router.configure({ model: nextModelId });
+              process.env.OPENROUTER_DECISION_MODEL = nextModelId;
+              decisionProviderChanged = true;
+            }
+            if (typeof body.decisionApiUrl === 'string' && body.decisionApiUrl.trim()) {
+              const nextApiUrl = body.decisionApiUrl.trim();
+              router.configure({ apiUrl: nextApiUrl });
+              process.env.OPENROUTER_DECISION_URL = nextApiUrl;
+              decisionProviderChanged = true;
+            }
+            if (body.clearDecisionApiKey === true) {
+              storedDecisionApiKey = '';
+              router.configure({ clearApiKey: true });
+              if (!config.credentialsFilePath) delete process.env.OPENROUTER_API_KEY;
+              if (persistSettings) writeStoredDecisionApiKey(credentialsFilePath, '');
+              decisionProviderChanged = true;
+            } else if (typeof body.decisionApiKey === 'string' && body.decisionApiKey.trim()) {
+              storedDecisionApiKey = body.decisionApiKey.trim();
+              router.configure({ apiKey: storedDecisionApiKey });
+              if (!config.credentialsFilePath) process.env.OPENROUTER_API_KEY = storedDecisionApiKey;
+              if (persistSettings) writeStoredDecisionApiKey(credentialsFilePath, storedDecisionApiKey);
+              decisionProviderChanged = true;
+            }
             if (typeof body.economyModel === 'string') {
               economyModelSpec = body.economyModel.trim();
               process.env.SPEC2RTL_ECONOMY_MODEL = economyModelSpec;
@@ -1347,7 +1561,12 @@ export function apply(ctx, config = {}) {
               frontierModelSpec = body.frontierModel.trim();
               process.env.SPEC2RTL_FRONTIER_MODEL = frontierModelSpec;
             }
-            studioEvents.emit('updated', { cwd: lastActiveCwd || process.cwd() });
+            persistCurrentStudioSettings();
+            if (decisionProviderChanged || body.testConnection === true) {
+              await refreshDecisionConnection();
+            } else {
+              studioEvents.emit('updated', { cwd: lastActiveCwd || process.cwd() });
+            }
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify({ ok: true, featureFlags: getFeatureFlags() }));
           } catch (err) {
@@ -1356,6 +1575,57 @@ export function apply(ctx, config = {}) {
           }
         },
       });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/decision-test',
+        auth: 'anonymous',
+        handler: async (req, res) => {
+          try {
+            if (req.method !== 'POST') {
+              res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+              return;
+            }
+            const chunks = [];
+            let bytes = 0;
+            for await (const chunk of req) {
+              bytes += chunk.length;
+              if (bytes > 4096) {
+                res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+                return;
+              }
+              chunks.push(chunk);
+            }
+            const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+            const info = router.driverInfo();
+            const probeDriver = typeof body.driver === 'string' && body.driver.trim() ? body.driver.trim().toLowerCase() : info.requestedDriver;
+            const probeApiUrl = typeof body.apiUrl === 'string' && body.apiUrl.trim() ? body.apiUrl.trim() : info.apiUrl;
+            const probeModel = typeof body.modelId === 'string' && body.modelId.trim() ? body.modelId.trim() : info.model;
+            const hasDraftKey = typeof body.apiKey === 'string' && body.apiKey.trim().length > 0;
+            const probeApiKey = hasDraftKey ? body.apiKey.trim() : (body.clearApiKey === true ? '' : currentDecisionApiKey());
+            const isActiveConfig =
+              !hasDraftKey &&
+              body.clearApiKey !== true &&
+              probeDriver === info.requestedDriver &&
+              probeApiUrl === info.apiUrl;
+            const connection = await refreshDecisionConnection(
+              { driver: probeDriver, apiUrl: probeApiUrl, apiKey: probeApiKey, model: probeModel },
+              { updateCache: isActiveConfig || body.updateCache === true }
+            );
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, connection, featureFlags: getFeatureFlags() }));
+          } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+          }
+        },
+      });
+
+      if (persistSettings || config.fetchImpl) {
+        void refreshDecisionConnection().catch(() => {});
+      }
 
       server.register({
         kind: 'exact',

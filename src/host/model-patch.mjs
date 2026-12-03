@@ -108,8 +108,9 @@ export function expandEffortModelsInYamlBlock(yamlBlock) {
 
 /**
  * Build a temporary runtime model patch file from the user's desktop patch.
- * - `mode: 'headless'`: keeps ONLY `agent-default-model` and expanded `llm-pi-ai`.
- * - `mode: 'web'`: keeps all desktop patch blocks, expanding `llm-pi-ai` in place.
+ * Keeps ONLY model-routing provider blocks (`agent-default-model`, `llm-pi-ai`, `llm-deepseek`)
+ * so user UI preferences (`ui-theme`, `ui-chat`, `ui-settings`, etc.) stay mutable in the
+ * active profile (`~/.dsh/profiles/web/cordis.patch.yml`) and are never locked by `--patch`.
  */
 export function writeExpandedRuntimeModelPatch({
   desktopPatchPath = path.join(os.homedir(), '.dsh', 'profiles', 'desktop', 'cordis.patch.yml'),
@@ -129,7 +130,7 @@ export function writeExpandedRuntimeModelPatch({
   const selected =
     mode === 'headless'
       ? blocks.filter((b) => /^- id:\s*(?:agent-default-model|llm-pi-ai)\b/.test(b))
-      : blocks;
+      : blocks.filter((b) => /^- id:\s*(?:agent-default-model|llm-pi-ai|llm-deepseek)\b/.test(b));
   if (selected.length === 0) return null;
 
   const expanded = selected.map((block) =>

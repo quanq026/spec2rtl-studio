@@ -106,14 +106,32 @@ Options:
 }
 
 function loadStoredOpenRouterKey() {
-  if (process.env.OPENROUTER_API_KEY) return;
-  const credFile = path.join(os.homedir(), '.dsh', '.credentials.yaml');
-  if (!fs.existsSync(credFile)) return;
-  const raw = fs.readFileSync(credFile, 'utf8');
-  const m = raw.match(/^\s*OPENROUTER_API_KEY\s*:\s*(.+)$/m);
-  if (m) {
-    const val = m[1].trim().replace(/^['"]|['"]$/g, '');
-    if (val) process.env.OPENROUTER_API_KEY = val;
+  if (!process.env.OPENROUTER_API_KEY) {
+    const credFile = path.join(os.homedir(), '.dsh', '.credentials.yaml');
+    if (fs.existsSync(credFile)) {
+      const raw = fs.readFileSync(credFile, 'utf8');
+      const m = raw.match(/^\s*OPENROUTER_API_KEY\s*:\s*(.+)$/m);
+      if (m) {
+        const val = m[1].trim().replace(/^['"]|['"]$/g, '');
+        if (val) process.env.OPENROUTER_API_KEY = val;
+      }
+    }
+  }
+  const settingsFile = path.join(os.homedir(), '.dsh', 'spec2rtl-studio.json');
+  if (fs.existsSync(settingsFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        if (!process.env.OPENROUTER_DECISION_MODEL && typeof parsed.decisionModelId === 'string' && parsed.decisionModelId.trim()) {
+          process.env.OPENROUTER_DECISION_MODEL = parsed.decisionModelId.trim();
+        }
+        if (!process.env.OPENROUTER_DECISION_URL && typeof parsed.decisionApiUrl === 'string' && parsed.decisionApiUrl.trim()) {
+          process.env.OPENROUTER_DECISION_URL = parsed.decisionApiUrl.trim();
+        }
+      }
+    } catch {
+      // Ignore malformed settings file
+    }
   }
 }
 
