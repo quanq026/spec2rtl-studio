@@ -47,6 +47,13 @@ import {
   hasPipelineStarted,
 } from '../src/core/engine.mjs';
 import {
+  normalizeErrorSignature,
+  computeComplexityBudgetSec,
+  createWatchdogTracker,
+  evaluateWatchdogTick,
+  inspectWorkspaceWatchdogSnapshot,
+} from '../src/core/dynamic-timeout.mjs';
+import {
   normalizeClockDomain,
   generateQuartusProjectFiles,
   generateQuartusVwf,
@@ -5212,6 +5219,403 @@ endmodule
       assert.match(hackAudit.error, /Anti-Memorization Guard/);
     } finally {
       try { fs.rmSync(memWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
+  } finally {
+    try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('35. Harness v1.3.0: Multi-scenario Dynamic Timeout Engine, two-phase fast-fail rtl_verify_all, untampered auto-TB reuse, Verified Callee Lock, Lint-First Reflection Gate, ACI child restriction, Active-Auditor Mutex & concurrent state lock', async () => {
+  const ws = makeTmpDir('rtl-v13-opt-');
+  try {
+    ensureSpec2RtlDir(ws);
+    fs.mkdirSync(path.join(ws, 'rtl'), { recursive: true });
+    fs.mkdirSync(path.join(ws, 'tb'), { recursive: true });
+    fs.mkdirSync(path.join(ws, '.spec2rtl', 'golden'), { recursive: true });
+
+    // 35.1 Complexity-Adaptive Budget scales strictly from universal hardware features
+    const smallFifoSec = computeComplexityBudgetSec({
+      state: { target_flow: 'native_sv', subfunctions: [{ name: 'fifo', wave: 0 }] },
+      dictionaryEntries: [{ name: 'fifo', clock_domain: 'clk', inputs: [{ name: 'clk', width: 1 }, { name: 'din', width: 8 }], outputs: [{ name: 'dout', width: 8 }] }],
+      ingestedSpec: { char_count: 1500 },
+    });
+    const quartusGateSec = computeComplexityBudgetSec({
+      state: { target_flow: 'quartus_cyclone2', subfunctions: [{ name: 'dff', wave: 0 }, { name: 'cnt', wave: 1 }] },
+      dictionaryEntries: [
+        { name: 'dff', clock_domain: 'clk', inputs: [{ name: 'clk', width: 1 }, { name: 'd', width: 1 }], outputs: [{ name: 'q', width: 1 }] },
+        { name: 'cnt', clock_domain: 'clk', inputs: [{ name: 'clk', width: 1 }], outputs: [{ name: 'q', width: 3 }] },
+      ],
+      ingestedSpec: { char_count: 2500 },
+    });
+    const wideIterativeSec = computeComplexityBudgetSec({
+      state: { target_flow: 'native_sv', subfunctions: [{ name: 'core', wave: 0, arch_profile: 'pipeline_datapath' }, { name: 'top', wave: 1, arch_profile: 'fsm_control' }] },
+      dictionaryEntries: [
+        { name: 'core', clock_domain: 'clk', inputs: [{ name: 'clk', width: 1 }, { name: 'start', width: 1 }, { name: 'blk', width: 512 }], outputs: [{ name: 'busy', width: 1 }, { name: 'done', width: 1 }, { name: 'digest', width: 256 }] },
+        { name: 'top', clock_domain: 'clk', inputs: [{ name: 'clk', width: 1 }, { name: 'start', width: 1 }, { name: 'msg', width: 512 }], outputs: [{ name: 'busy', width: 1 }, { name: 'done', width: 1 }, { name: 'out', width: 256 }] },
+      ],
+      ingestedSpec: { char_count: 180000 },
+    });
+    assert.equal(smallFifoSec, 660, 'Small 1-module 8-bit native_sv FIFO should receive compact 660s budget');
+    assert.equal(quartusGateSec, 1200, '2-module 1-wave Quartus Cyclone II design should receive 1200s budget');
+    assert.ok(wideIterativeSec >= 1900 && wideIterativeSec <= 2880, `Wide 512-bit 2-module iterative FSM + large spec should scale cleanly (got ${wideIterativeSec}s)`);
+
+    // 35.2 One-Time Monotonic Milestone Lease Renewal (no infinite-loop exploit on gate toggle)
+    const t0 = 1_700_000_000_000;
+    const trk = createWatchdogTracker({ startedAtMs: t0, baseTimeoutSec: 900, maxTimeoutSec: 2400, milestoneHeadroomSec: 480 });
+    assert.equal(trk.initialBudgetSec, 900);
+    // Unlocking lint on leaf at t=600s extends budget from 900s -> 1080s
+    const snapLint1 = {
+      state: { phase: PHASES.CODING, contract_locked: false, subfunctions: [{ name: 'leaf', lint_clean: true, sv_verified: false, synth_clean: false }] },
+      latestArtifactMtimeMs: t0 + 600_000,
+    };
+    const tick1 = evaluateWatchdogTick(trk, snapLint1, t0 + 600_000);
+    assert.equal(tick1.shouldStop, false);
+    assert.equal(tick1.extended, true);
+    assert.equal(trk.currentBudgetSec, 1080);
+
+    // Toggling lint false -> true at t=900s must NOT re-grant milestone extension!
+    evaluateWatchdogTick(trk, {
+      state: { phase: PHASES.CODING, contract_locked: false, subfunctions: [{ name: 'leaf', lint_clean: false, sv_verified: false, synth_clean: false }] },
+      latestArtifactMtimeMs: t0 + 800_000,
+    }, t0 + 800_000);
+    const tickToggle = evaluateWatchdogTick(trk, {
+      state: { phase: PHASES.CODING, contract_locked: false, subfunctions: [{ name: 'leaf', lint_clean: true, sv_verified: false, synth_clean: false }] },
+      latestArtifactMtimeMs: t0 + 900_000,
+    }, t0 + 900_000);
+    assert.equal(tickToggle.extended, false, 'Re-passing an already-unlocked gate must NOT mint extra time');
+    assert.equal(trk.currentBudgetSec, 1080);
+
+    // 35.3 Last-Mile Grace on in-flight rtl_verify_all AND fresh <75s unverified RTL edit (bounded by maxGraceGrants=2)
+    const tickGraceInFlight = evaluateWatchdogTick(trk, {
+      state: { phase: PHASES.REFLECTION, subfunctions: [{ name: 'leaf', lint_clean: true }] },
+      latestArtifactMtimeMs: t0 + 1081_000,
+      inFlightTool: { tool: 'rtl_verify_all', startedAt: t0 + 1070_000, source: 'kitchen_activity' },
+    }, t0 + 1082_000);
+    assert.equal(tickGraceInFlight.shouldStop, false, 'Must grant in-flight EDA grace instead of killing active rtl_verify_all');
+    assert.equal(tickGraceInFlight.extended, true);
+    assert.match(String(tickGraceInFlight.extensionReason || ''), /in_flight_eda_grace/);
+    assert.equal(trk.graceGrants, 1);
+
+    const tickGraceFreshRtl = evaluateWatchdogTick(trk, {
+      state: { phase: PHASES.REFLECTION, subfunctions: [{ name: 'leaf', lint_clean: true }] },
+      latestArtifactMtimeMs: t0 + 1205_000,
+      latestRtlMtimeMs: t0 + 1190_000,
+      latestVerifyPostMs: t0 + 1100_000,
+      inFlightTool: null,
+    }, t0 + 1205_000);
+    assert.equal(tickGraceFreshRtl.shouldStop, false, 'Must grant last-mile grace on fresh <75s unverified RTL edit');
+    assert.equal(tickGraceFreshRtl.extensionReason, 'fresh_rtl_last_mile_grace');
+    assert.equal(trk.graceGrants, 2);
+
+    // 3rd budget overrun exceeds maxGraceGrants=2 -> stops cleanly with DYNAMIC_BUDGET_TIMEOUT
+    const tickBudgetOut = evaluateWatchdogTick(trk, {
+      state: { phase: PHASES.REFLECTION, subfunctions: [{ name: 'leaf', lint_clean: true }] },
+      latestArtifactMtimeMs: t0 + 1390_000,
+      inFlightTool: { tool: 'rtl_verify_all', startedAt: t0 + 1385_000 },
+    }, t0 + 1390_000);
+    assert.equal(tickBudgetOut.shouldStop, true);
+    assert.equal(tickBudgetOut.timedOut, true);
+    assert.equal(tickBudgetOut.reason, 'DYNAMIC_BUDGET_TIMEOUT');
+
+    // 35.4 Idle stall kill vs fresh heartbeat, identical-error spin abort, and COMPLETED harvest
+    const trkIdle = createWatchdogTracker({ startedAtMs: t0, baseTimeoutSec: 1800, idleStallSec: 420 });
+    // Active streaming heartbeat keeps tracker alive at t=500s
+    const aliveTick = evaluateWatchdogTick(trkIdle, {
+      state: { phase: PHASES.CODING, subfunctions: [] },
+      latestArtifactMtimeMs: t0 + 490_000,
+    }, t0 + 500_000);
+    assert.equal(aliveTick.shouldStop, false);
+    // Total silence for 430s after last liveness -> IDLE_STALL_TIMEOUT
+    const stallTick = evaluateWatchdogTick(trkIdle, {
+      state: { phase: PHASES.CODING, subfunctions: [] },
+      latestArtifactMtimeMs: t0 + 490_000,
+    }, t0 + 925_000);
+    assert.equal(stallTick.shouldStop, true);
+    assert.equal(stallTick.timedOut, true);
+    assert.equal(stallTick.reason, 'IDLE_STALL_TIMEOUT');
+
+    // Identical normalized error across 6 consecutive failures -> IDENTICAL_ERROR_SPIN_TIMEOUT
+    assert.equal(
+      normalizeErrorSignature('Error in /tmp/rtl-sim-abc123/tb.sv at 2026-12-03T10:00:00.000Z: mismatch'),
+      normalizeErrorSignature('Error in /tmp/rtl-sim-xyz999/tb.sv at 2026-12-03T11:22:33.123Z: mismatch')
+    );
+    const trkSpin = createWatchdogTracker({ startedAtMs: t0, baseTimeoutSec: 1800, spinSameErrorLimit: 6 });
+    let lastSpinRes = null;
+    for (let f = 1; f <= 6; f++) {
+      lastSpinRes = evaluateWatchdogTick(trkSpin, {
+        state: {
+          phase: PHASES.REFLECTION,
+          reflection: {
+            consecutive_failures: f,
+            last_error_summary: `FATAL: /tmp/rtl-sim-run${f}/tb.sv:64 GOLDEN_ORACLE_MISMATCH port=done`,
+          },
+          subfunctions: [],
+        },
+        latestArtifactMtimeMs: t0 + f * 30_000,
+      }, t0 + f * 30_000);
+    }
+    assert.equal(lastSpinRes.shouldStop, true);
+    assert.equal(lastSpinRes.timedOut, true);
+    assert.equal(lastSpinRes.reason, 'IDENTICAL_ERROR_SPIN_TIMEOUT');
+
+    // Post-COMPLETED settle harvest marks timedOut=false!
+    const trkDone = createWatchdogTracker({ startedAtMs: t0, baseTimeoutSec: 900, completedSettleSec: 45 });
+    const d1 = evaluateWatchdogTick(trkDone, { state: { phase: PHASES.COMPLETED, subfunctions: [] }, latestArtifactMtimeMs: t0 + 100_000 }, t0 + 100_000);
+    assert.equal(d1.shouldStop, false);
+    const d2 = evaluateWatchdogTick(trkDone, { state: { phase: PHASES.COMPLETED, subfunctions: [] }, latestArtifactMtimeMs: t0 + 100_000 }, t0 + 150_000);
+    assert.equal(d2.shouldStop, true);
+    assert.equal(d2.timedOut, false, 'COMPLETED_SETTLE_HARVEST must NOT mark completed run as timedOut');
+    assert.equal(d2.reason, 'COMPLETED_SETTLE_HARVEST');
+
+    // 35.5 Two-phase fast-fail rtl_verify_all & 35.6 Untampered single-pass Auto-TB reuse
+    const [vTool, ivTool, yTool] = await Promise.all([resolveEdaTool('verilator'), resolveEdaTool('iverilog'), resolveEdaTool('yosys')]);
+    if (vTool.found && ivTool.found && yTool.found) {
+      fs.writeFileSync(path.join(ws, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+        subfunctions: [{
+          name: 'add4_fast',
+          inputs: [{ name: 'a', width: 4 }, { name: 'b', width: 4 }],
+          outputs: [{ name: 'y', width: 4 }],
+          clock_domain: 'combinational',
+          reset_polarity: 'none',
+          latency_cycles: 0,
+          handshake: 'none',
+          functionality: '4-bit adder',
+          steps: ['y = a + b'],
+          reference: 'Test 35',
+        }],
+      }), 'utf8');
+      fs.writeFileSync(path.join(ws, '.spec2rtl', 'golden', 'add4_fast_vectors.json'), JSON.stringify([
+        { inputs: { a: 0, b: 0 }, expected_outputs: { y: 0 } },
+        { inputs: { a: 3, b: 4 }, expected_outputs: { y: 7 } },
+        { inputs: { a: 8, b: 5 }, expected_outputs: { y: 13 } },
+        { inputs: { a: 15, b: 1 }, expected_outputs: { y: 0 } },
+      ]), 'utf8');
+      // Deliberate Verilator WIDTH truncation lint warning -> Phase A fast-fail skips sim & yosys!
+      fs.writeFileSync(
+        path.join(ws, 'rtl', 'add4_fast.sv'),
+        'module add4_fast(input wire [3:0] a, input wire [3:0] b, output wire [3:0] y); wire [4:0] wide_sum = {1\'b0, a} + {1\'b0, b}; assign y = wide_sum; endmodule\n',
+        'utf8'
+      );
+      const tools = captureTools(ws);
+      const vAll = tools.get('rtl_verify_all');
+      const fastFailRes = await vAll.execute({ top: 'add4_fast', files: ['rtl/add4_fast.sv'] });
+      assert.equal(fastFailRes.ok, false);
+      assert.equal(fastFailRes.gates.lint_ok, false);
+      assert.equal(fastFailRes.gates.sim_ran, false, 'Phase A lint fast-fail must skip rtl_sim');
+      assert.equal(fastFailRes.gates.yosys_ran, false, 'Phase A lint fast-fail must skip yosys_synth');
+      assert.match(fastFailRes.summary, /fast-fail: skipped sim\/synth/);
+
+      // Fix lint -> Phase B runs sim + yosys and creates untampered tb/tb_add4_fast.sv
+      fs.writeFileSync(
+        path.join(ws, 'rtl', 'add4_fast.sv'),
+        'module add4_fast(input wire [3:0] a, input wire [3:0] b, output wire [3:0] y); assign y = a + b; endmodule\n',
+        'utf8'
+      );
+      const pass1 = await vAll.execute({ top: 'add4_fast', files: ['rtl/add4_fast.sv'] });
+      assert.equal(pass1.ok, true, pass1.summary);
+      assert.equal(pass1.gates.lint_ok, true);
+      assert.equal(pass1.gates.sim_ran, true);
+      assert.equal(pass1.gates.yosys_ran, true);
+
+      // Retry #2 with existing untampered tb/tb_add4_fast.sv -> single-pass (no "[Golden Oracle: PASS" second run!)
+      const sim2 = await tools.get('rtl_sim').execute({ top: 'add4_fast', files: ['rtl/add4_fast.sv'] });
+      assert.equal(sim2.ok, true, sim2.summary);
+      assert.doesNotMatch(sim2.summary, /\[Golden Oracle: PASS/, 'Untampered auto-TB retry should run in single pass');
+    }
+
+    // 35.7 Verified Callee Lock & 35.8 Lint-First Reflection Gate + ACI Child Restrict + Active-Auditor Mutex + Concurrent State Lock
+    const lockWs = makeTmpDir('rtl-v13-lock-');
+    try {
+      ensureSpec2RtlDir(lockWs);
+      fs.writeFileSync(path.join(lockWs, '.spec2rtl', 'summaries.md'), '# Two-wave test\nleaf_a + leaf_b -> top_m\n', 'utf8');
+      fs.writeFileSync(path.join(lockWs, '.spec2rtl', 'plan.json'), JSON.stringify({
+        target_flow: 'native_sv',
+        top_module: 'top_m',
+        subfunctions: [
+          { name: 'leaf_a', calls: [], complexity: 'simple' },
+          { name: 'leaf_b', calls: [], complexity: 'simple' },
+          { name: 'top_m', calls: ['leaf_a', 'leaf_b'], complexity: 'simple' },
+        ],
+      }), 'utf8');
+      const st = loadState(lockWs);
+      st.phase = PHASES.CODING;
+      st.contract_locked = true;
+      st.artifacts = { ingested_ready: true, summaries_ready: true, plan_ready: true, dictionary_ready: true, dictionary_verified: true };
+      st.top_module = 'top_m';
+      st.active_subfunction = 'top_m';
+      const sfA = createSubfunctionEntry('leaf_a', { calls: [], wave: 0 });
+      sfA.pseudocode_verified = sfA.python_verified = sfA.lint_clean = sfA.sv_verified = sfA.synth_clean = true;
+      sfA.latch_count = 0;
+      const sfB = createSubfunctionEntry('leaf_b', { calls: [], wave: 0 });
+      sfB.pseudocode_verified = sfB.python_verified = true;
+      const sfTop = createSubfunctionEntry('top_m', { calls: ['leaf_a', 'leaf_b'], wave: 1 });
+      sfTop.pseudocode_verified = sfTop.python_verified = true;
+      st.subfunctions = [sfA, sfB, sfTop];
+      saveState(lockWs, st);
+
+      // Verified Callee Lock blocks rtl-workhorse from overwriting verified leaf_a while top_m is unverified
+      const denyVerifiedLeaf = evaluatePreToolGateSync(lockWs, {
+        tool_name: 'write',
+        tool_input: { file_path: 'rtl/leaf_a.sv' },
+        agent_role: 'rtl-workhorse',
+      });
+      assert.equal(denyVerifiedLeaf.decision, 'deny');
+      assert.match(String(denyVerifiedLeaf.reason || ''), /Verified Callee Lock/);
+
+      // Unlock automatically when Reflection routes to choice_2_upstream
+      st.phase = PHASES.REFLECTION;
+      st.reflection.last_choice = 'choice_2_upstream';
+      saveState(lockWs, st);
+      const allowChoice2Leaf = evaluatePreToolGateSync(lockWs, {
+        tool_name: 'write',
+        tool_input: { file_path: 'rtl/leaf_a.sv' },
+        agent_role: 'rtl-workhorse',
+      });
+      assert.equal(allowChoice2Leaf.decision, 'allow');
+
+      // Lint-First Reflection Gate blocks reflection-auditor when active module fails compile/lint (lint_clean=false)
+      st.reflection.last_choice = 'choice_3_current';
+      st.reflection.last_failure_category = 'bitwidth_truncation';
+      sfTop.lint_clean = false;
+      sfTop.sv_verified = false;
+      saveState(lockWs, st);
+      const denyPrematureAudit = evaluatePreToolGateSync(lockWs, {
+        tool_name: 'subagent',
+        tool_input: { agent_preset: 'reflection-auditor', prompt: 'Audit top_m' },
+        agent_role: 'rtl-orchestrator',
+      });
+      assert.equal(denyPrematureAudit.decision, 'deny');
+      assert.match(String(denyPrematureAudit.reason || ''), /Lint-First Reflection Gate/);
+
+      // Once lint_clean=true (true sim/waveform mismatch), reflection-auditor is ALLOWED
+      sfTop.lint_clean = true;
+      st.reflection.last_failure_category = 'logic_mismatch';
+      saveState(lockWs, st);
+      const allowSimAudit = evaluatePreToolGateSync(lockWs, {
+        tool_name: 'subagent',
+        tool_input: { agent_preset: 'reflection-auditor', prompt: 'Audit VCD on top_m' },
+        agent_role: 'rtl-orchestrator',
+      });
+      assert.equal(allowSimAudit.decision, 'allow');
+
+      // Host plugin ACI child restriction (hides subagent/wait_agent/list_agents on rtl-workhorse) + Active-Auditor Mutual Exclusion
+      const handlers = new Map();
+      const restrictedCalls = [];
+      const liveChildren = new Map();
+      const fakeCtx = {
+        get(name) {
+          if (name === 'agents') return { get: (id) => liveChildren.get(id) };
+          if (name === 'workingDirectory') return { defaultDirectory: lockWs, get: () => lockWs, ensure: async () => lockWs };
+          return undefined;
+        },
+        inject() {},
+        on(ev, fn) {
+          if (!handlers.has(ev)) handlers.set(ev, []);
+          handlers.get(ev).push(fn);
+        },
+      };
+      applyRtlHost(fakeCtx, { watchWorkspace: lockWs, decisionDriver: 'local' });
+
+      const whChild = {
+        id: 'wh-child-1',
+        session: { id: 'wh-child-1', header: { cwd: lockWs, agentPreset: 'rtl-workhorse', origin: 'subagent', delegationDepth: 1 } },
+        inject() {},
+        ctx: { tools: { restrict: (cfg) => restrictedCalls.push(cfg) } },
+      };
+      liveChildren.set('wh-child-1', whChild);
+      for (const fn of handlers.get('subagent/start') || []) {
+        await fn({ id: 'wh-child-1', agentPreset: 'rtl-workhorse', label: 'leaf_b' });
+      }
+      assert.ok(
+        restrictedCalls.some((c) => Array.isArray(c?.deny) && c.deny.includes('subagent') && c.deny.includes('wait_agent') && c.deny.includes('list_agents')),
+        'rtl-workhorse child must hide depth-forbidden delegation tools via tools.restrict'
+      );
+
+      const leadAgent = {
+        id: 'lead-1',
+        session: { id: 'lead-1', header: { cwd: lockWs, agentPreset: 'rtl-orchestrator' } },
+      };
+      // Spawning a 2nd parallel Wave-0 rtl-workhorse while wh-child-1 is running MUST be allowed
+      let allowedParallelWh = false;
+      for (const fn of handlers.get('tools/pre-execute') || []) {
+        const out = await fn(
+          { id: 'call-p2', name: 'subagent', agent: leadAgent, arguments: { agent_preset: 'rtl-workhorse', prompt: 'leaf_a' } },
+          async () => { allowedParallelWh = true; return { kind: 'allow' }; }
+        );
+        assert.notEqual(out?.kind, 'deny', 'Parallel Wave-0 rtl-workhorse fan-out must be allowed');
+      }
+      assert.equal(allowedParallelWh, true);
+
+      // Spawning reflection-auditor while rtl-workhorse is active MUST be denied
+      let overlapAuditOut = null;
+      for (const fn of handlers.get('tools/pre-execute') || []) {
+        overlapAuditOut = await fn(
+          { id: 'call-aud1', name: 'subagent', agent: leadAgent, arguments: { agent_preset: 'reflection-auditor', prompt: 'audit' } },
+          async () => ({ kind: 'allow' })
+        );
+      }
+      assert.equal(overlapAuditOut?.kind, 'deny');
+      assert.match(String(overlapAuditOut?.reason || ''), /Wait for active "rtl-workhorse"/);
+
+      // End rtl-workhorse -> start reflection-auditor -> spawning rtl-workhorse while auditor runs MUST be denied
+      for (const fn of handlers.get('subagent/end') || []) {
+        await fn({ id: 'wh-child-1', stopReason: 'completed' });
+      }
+      liveChildren.delete('wh-child-1');
+      const audChild = {
+        id: 'aud-child-1',
+        session: { id: 'aud-child-1', header: { cwd: lockWs, agentPreset: 'reflection-auditor', origin: 'subagent', delegationDepth: 1 } },
+        inject() {},
+        ctx: { tools: { restrict: () => {} } },
+      };
+      liveChildren.set('aud-child-1', audChild);
+      for (const fn of handlers.get('subagent/start') || []) {
+        await fn({ id: 'aud-child-1', agentPreset: 'reflection-auditor', label: 'audit' });
+      }
+      let overlapWhOut = null;
+      for (const fn of handlers.get('tools/pre-execute') || []) {
+        overlapWhOut = await fn(
+          { id: 'call-wh2', name: 'subagent', agent: leadAgent, arguments: { agent_preset: 'rtl-workhorse', prompt: 'fix' } },
+          async () => ({ kind: 'allow' })
+        );
+      }
+      assert.equal(overlapWhOut?.kind, 'deny');
+      assert.match(String(overlapWhOut?.reason || ''), /Wait for active "reflection-auditor"/);
+
+      // Concurrent handleHookEvent state lock preserves BOTH parallel Wave-0 updates (no lost update!)
+      const stConc = loadState(lockWs);
+      stConc.phase = PHASES.CODING;
+      stConc.subfunctions[0].lint_clean = stConc.subfunctions[0].sv_verified = stConc.subfunctions[0].synth_clean = false;
+      stConc.subfunctions[1].lint_clean = stConc.subfunctions[1].sv_verified = stConc.subfunctions[1].synth_clean = false;
+      saveState(lockWs, stConc);
+
+      const passPayload = (name) => ({
+        tool_name: 'rtl_verify_all',
+        tool_input: { top: name, files: [`rtl/${name}.sv`] },
+        tool_result_data: {
+          ok: true,
+          latch_count: 0,
+          gates: { lint_ok: true, sim_ran: true, sim_ok: true, yosys_ran: true, yosys_ok: true, quartus_ran: false, quartus_ok: true },
+          stats: { latch_count: 0, dff_count: 1, cells_total: 10 },
+        },
+        tool_response: `rtl_verify_all (${name}): ok=true, latches=0`,
+        is_error: false,
+      });
+      await Promise.all([
+        handleHookEvent('PostToolUse', passPayload('leaf_a'), lockWs),
+        handleHookEvent('PostToolUse', passPayload('leaf_b'), lockWs),
+      ]);
+      const stAfterConc = loadState(lockWs);
+      const afterA = stAfterConc.subfunctions.find((s) => s.name === 'leaf_a');
+      const afterB = stAfterConc.subfunctions.find((s) => s.name === 'leaf_b');
+      assert.equal(afterA.lint_clean && afterA.sv_verified && afterA.synth_clean, true, 'Concurrent PostToolUse must preserve leaf_a verification');
+      assert.equal(afterB.lint_clean && afterB.sv_verified && afterB.synth_clean, true, 'Concurrent PostToolUse must preserve leaf_b verification');
+
+      // inspectWorkspaceWatchdogSnapshot reads clean disk snapshot without throwing
+      const snapDisk = inspectWorkspaceWatchdogSnapshot(lockWs);
+      assert.equal(snapDisk.state.top_module, 'top_m');
+    } finally {
+      try { fs.rmSync(lockWs, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
     }
   } finally {
     try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}

@@ -1,6 +1,6 @@
-# Harness Engineering Evaluation (`v1.1.0` → `v1.2.0`)
+# Harness Engineering Evaluation (`v1.1.0` → `v1.3.0`)
 
-This report synthesizes **classic and 2025–2026 state-of-the-art (SOTA) agent harness engineering**, honestly evaluates **Spec2RTL Studio** against those principles, documents the **four concrete failure modes uncovered and fixed in `v1.1.0`**, presents a **100% fresh clean benchmark** on an unseen 3-module RTL design (`t4_axis_pkt_crc16`), and documents the **10 general-purpose `v1.2.0` architectural fixes** that raised official NIST FIPS pass rate (`m11`, Economy model `cx/gpt-6-luna` only) from **`0/3` (`0%`) → `3/3` (`100%`)** with **zero benchmark overfitting**.
+This report synthesizes **classic and 2025–2026 state-of-the-art (SOTA) agent harness engineering**, honestly evaluates **Spec2RTL Studio** against those principles, documents the **four concrete failure modes fixed in `v1.1.0`**, the **10 general-purpose correctness fixes in `v1.2.0`**, and the **4 universal zero-overfitting speedups + Smart Multi-Scenario Dynamic Timeout Engine in `v1.3.0`** that achieved **`5/5` (`100%`) `completed` + `EXT_ORACLE_PASS`** across Quartus Cyclone II gate-level, AXI-Stream Mealy, and all three official NIST FIPS cryptographic benchmarks (`cx/gpt-6-luna` only).
 
 ---
 
@@ -93,3 +93,25 @@ Executing the three public *Spec2RTL-Agent* NIST FIPS standards (**FIPS 197 AES-
 | **HMAC-SHA-256** (NIST FIPS 198-1) | PASS · 957.68s · 68 steps · \$0.06546 | FAIL · 1,649.63s · 179 steps · \$0.16789 | **PASS · 1,147.18s · 40 steps · \$0.05274** | **0 latches · 1,898 cells · 37 DFF · `-77.7%` steps, `-68.6%` cost** |
 | **DSS-ECDSA** (NIST FIPS 186-5) | FAIL · 1,800.05s · 147 steps · \$0.14101 | FAIL · 941.48s · 85 steps · \$0.08741 | **PASS · 1,800.05s · 53 steps · \$0.08837** | **0 latches · 580 cells · 66 DFF · 8/8 Sign/Verify/Reject** |
 | **NIST FIPS 3-Standard Totals** | **2/3 (66.7%)** · 268 steps · \$0.25826 | **0/3 (0.0%)** · 350 steps · \$0.34455 | **3/3 (100.0%) · 141 steps · \$0.19308** | **`0% → 100%` PASS · `-59.7%` steps · `-44.0%` cost vs `v1.1.0 m11`** |
+
+---
+
+## 5. `v1.3.0` — 4 Universal Speedups & Smart Multi-Scenario Dynamic Timeout
+
+Forensic stopwatch profiling of `v1.2.0` (`usage.jsonl`, `trace.jsonl`, `kitchen_activity.json`) deliberately **rejected** benchmark-specific or fragile shortcuts (e.g. speculative parallel RTL before `pytest`, aggressive `45s` TTFT kills, lint-triggered `xhigh→medium` downgrades, or forced module splitting) and shipped **ONLY** 4 circuit-agnostic harness invariants plus a **7-scenario Smart Dynamic Timeout Engine** (`src/core/dynamic-timeout.mjs`):
+
+1. **Two-Phase Fast-Fail `rtl_verify_all` & Untampered Single-Pass Auto-TB (`src/host/tools.mjs`):** Runs Verilator static lint (`~0.2s`) BEFORE launching `Promise.all([rtl_sim, yosys_synth, quartus_compile])`, eliminating `52–62s` sim/Yosys timeouts on syntax/unused-wire drafts; reuses untampered auto-generated `tb/tb_<top>.sv` in 1 pass on retries while keeping second-pass anti-tamper Golden Oracle verification intact.
+2. **Per-Workspace State Mutex, Verified Callee Lock & Lint-First Reflection Gate (`src/core/engine.mjs`):** Serializes `handleHookEvent` per workspace so concurrent parallel Wave-0 subagents never drop `state.json` updates; prevents `rtl-workhorse` from overwriting already-verified Wave-0 submodules unless Reflection explicitly chooses `choice_2_upstream`; blocks premature `reflection-auditor` spawns while `lint_clean=false` (no valid simulation waveform yet).
+3. **ACI Child Restriction, Active-Auditor Mutex & Same-Wave Parallel Leaf Fan-Out (`src/host/index.mjs`, `src/host/role-preset.mjs`, `config/*.patch.yml`):** Hides depth-forbidden delegation tools (`subagent`, `wait_agent`, `list_agents`) from all depth-1 child subagents; enforces mutual exclusion between `reflection-auditor` and `rtl-workhorse` while permitting parallel Wave-0 `rtl-workhorse` fan-out on `native_sv` designs with `>= 2` independent leaves; writes a throttled `10s` liveness heartbeat to `kitchen_activity.json` during streaming reasoning.
+4. **Smart Multi-Scenario Dynamic Timeout Engine (`src/core/dynamic-timeout.mjs`):** Replaces static wall-clock cutoffs with 7 hardware-aware scenarios: (1) Pre-Stage-1 startup window, (2) Stage-1 complexity-adaptive budget (module count, waves, max port width, iterative FSM, Quartus/Dual flow, spec size), (3) one-time monotonic milestone leases (anti-infinite-loop), (4) Last-Mile Grace for in-flight EDA tools or fresh `<75s` unverified RTL edits, (5) true dead-hang detection (`idleStallSec = 420s` aware of streaming heartbeats), (6) identical-error spin-loop (`>= 6`) & settled human-escalation early stop, and (7) post-`COMPLETED` harvest settle (`timedOut = false`).
+
+### Verified `v1.3.0` Results Across 3 Hardware Domains (`cx/gpt-6-luna` Only, Dynamic Timeout ON)
+
+| Domain / Benchmark | `v1.2.0 m11` | `v1.3.0 m11` | Delta vs `v1.2.0` | Dynamic Watchdog Trace |
+|---|---|---|---|---|
+| **Quartus Cyclone II 6-NAND (`t1_nand_johnson`)** | — | **PASS (`completed`) · 218.54s · 29 steps · \$0.02013** | 0 latches, non-reg PASS | `900s → 1200s` (`stage1_complexity_budget`) |
+| **Mealy AXI-Stream (`t4_axis_pkt_crc16`)** | PASS · 394.46s · \$0.02656 | **PASS (`completed`) · 307.17s · 46 steps · \$0.03119** | **`-22.1%` faster** (`-48.5%` vs `m00`) | `900s → 1500s` (`stage1_complexity_budget`) |
+| **NIST FIPS 197 (`AES-128`)** | PASS · 796.15s · \$0.05197 | **PASS (`completed`) · 755.48s · 54 steps · \$0.05365** | **`-5.1%` faster** (`5,283` cells, `0` latches) | `900s → 1740s` (`stage1_complexity_budget`) |
+| **NIST FIPS 198-1 (`HMAC-SHA-256`)** | PASS · 1,147.18s · \$0.05274 | **PASS (`completed`) · 867.38s · 45 steps · \$0.04642** | **`-24.4%` faster · `-12.0%` cheaper** (`1,911` cells) | `900s → 1920s` (`stage1_complexity_budget`) |
+| **NIST FIPS 186-5 (`DSS-ECDSA`)** | PASS (`reflection` 1,800.05s) · \$0.08837 | **PASS (`completed`) · 1,387.34s · 57 steps · \$0.08498** | **`-22.9%` faster · `completed` cleanly** (`971` cells, `84.33%` cache) | `900s → 1140s → 1151s (lint) → 1333s (fresh_rtl_grace) → 1681s (synth0) → 1864s (sim)` |
+| **NIST 3-Standard Totals** | 3/3 oracle (2/3 completed) · 3,743.38s · \$0.19308 | **3/3 `completed` (`100%`) · 3,010.20s · \$0.18505** | **`-19.6%` faster (`-733.2s`) · `-4.2%` cheaper** (`-16.1%` faster & `-28.3%` cheaper vs `m00`) | Zero false aborts across all 5 runs |

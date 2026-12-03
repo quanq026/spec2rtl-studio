@@ -684,14 +684,22 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
         if (tbFiles.length === 0 && goldenSpec) {
           const autoRel = `tb/tb_${goldenSpec.top}.sv`;
           const autoAbs = path.join(cwd, autoRel);
+          const tbText = generateGoldenVerilogTestbench({
+            ...goldenSpec,
+            tbModuleName: `tb_${goldenSpec.top}`,
+            vcdPath: `.spec2rtl/sim_${goldenSpec.top}.vcd`,
+          });
           if (!fs.existsSync(autoAbs)) {
-            const tbText = generateGoldenVerilogTestbench({
-              ...goldenSpec,
-              tbModuleName: `tb_${goldenSpec.top}`,
-              vcdPath: `.spec2rtl/sim_${goldenSpec.top}.vcd`,
-            });
             atomicWriteFileSync(autoAbs, tbText);
             freshlyWrittenAutoTb = true;
+          } else {
+            try {
+              if (fs.readFileSync(autoAbs, 'utf8') === tbText) {
+                freshlyWrittenAutoTb = true;
+              }
+            } catch {
+              // Fall back to independent second-pass oracle check if unreadable
+            }
           }
           tbFiles.push(autoRel);
           generatedTbRel = autoRel;
@@ -796,7 +804,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
                 exitCode: osRes.exitCode || 2,
                 generated_tb: generatedTbRel,
                 summary: [
-                  `Golden Oracle FAILED on "${goldenSpec.top}" (${goldenSpec.vectors.length} golden vectors — custom testbench gave false PASS):`,
+                  `Golden Oracle FAILED on "${goldenSpec.top}" (${goldenSpec.vectors.length} golden vectors — authoritative check uses locked golden vectors; do NOT edit tb/tb_*.sv, inspect .spec2rtl/sim_${goldenSpec.top}.vcd and fix rtl/${goldenSpec.top}.sv):`,
                   osRes.stdout,
                   osRes.stderr,
                   vcdSnippet,
@@ -1492,8 +1500,45 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
 
         const canRunSim = tbFiles.length > 0 || Boolean(loadModuleGoldenSpec(cwd, top));
         const hdlDesignFiles = designFiles.filter((f) => /\.(v|sv|vh|svh)$/i.test(String(f)));
-        const [lintRes, simRes, yosysRes, qRes] = await Promise.all([
-          registeredDefs.get('rtl_lint').execute({ files: designFiles, top }, exec),
+
+        // Phase A (Fast-Fail Static Gate): run Verilator lint (~0.2s) BEFORE launching sim/Yosys/Quartus so syntax/width/unused-wire bugs never burn 60s timeouts
+        const lintRes =
+          hdlDesignFiles.length > 0
+            ? await registeredDefs.get('rtl_lint').execute({ files: designFiles, top }, exec)
+            : { ok: true, available: true, backend: 'skipped', summary: '[rtl_lint skipped: non-HDL schematic files]' };
+
+        if (hdlDesignFiles.length > 0 && lintRes && lintRes.available !== false && !lintRes.ok) {
+          const fastSummary = [
+            `rtl_verify_all (${top}): ok=false, lint=false, sim=false, yosys=false, quartus=true, latches=0 [fast-fail: skipped sim/synth because Verilator lint failed]`,
+            `[rtl_lint]\n${lintRes.summary || 'Lint failure'}`,
+            '[exit code: 1]',
+          ]
+            .join('\n')
+            .slice(0, 4000);
+          return {
+            ok: false,
+            available: true,
+            backend: lintRes.backend || 'wsl',
+            latch_count: 0,
+            sim_ok: false,
+            generated_tb: null,
+            gates: {
+              lint_ok: false,
+              sim_ran: false,
+              sim_ok: false,
+              yosys_ran: false,
+              yosys_ok: false,
+              quartus_ran: false,
+              quartus_ok: true,
+            },
+            artifacts: null,
+            stats: { latch_count: 0 },
+            summary: fastSummary,
+          };
+        }
+
+        // Phase B (Concurrent Closure): lint is clean -> launch simulation, Yosys 0-latch synthesis, and optional Quartus in parallel
+        const [simRes, yosysRes, qRes] = await Promise.all([
           canRunSim
             ? registeredDefs.get('rtl_sim').execute({ files: [...designFiles, ...tbFiles], top }, exec)
             : Promise.resolve({ ok: true, skipped: true, summary: '[rtl_sim skipped: no tb_* or golden vectors found]' }),

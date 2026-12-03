@@ -1,6 +1,6 @@
 {
   "name": "spec2rtl-studio",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Spec2RTL Studio: Multi-Agent SystemVerilog & FPGA Synthesis Studio with Code Mode (PTC), System-1 Decision Control Plane, Open-EDA 3-Gate Verification, and Live Schematic Cockpit",
   "license": "MIT",
   "author": "quanq026 <quantran2k6@gmail.com>",
@@ -41,6 +41,7 @@
     "./preset": "./src/host/role-preset.mjs",
     "./tools": "./src/host/tools.mjs",
     "./engine": "./src/core/engine.mjs",
+    "./dynamic-timeout": "./src/core/dynamic-timeout.mjs",
     "./decision-router": "./src/core/decision-router.mjs",
     "./vcd-and-cycles": "./src/core/vcd-and-cycles.mjs",
     "./eda-runner": "./src/host/eda-runner.mjs",

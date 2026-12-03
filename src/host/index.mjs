@@ -886,6 +886,7 @@ export function apply(ctx, config = {}) {
   const agentMetaById = new Map();
   const activeSubagents = new Map();
   const lastStreamPushByCwd = new Map();
+  const lastActivityDiskSaveByCwd = new Map();
   const initialBannerInjected = new Set();
   const ragInjectedByAgent = new Map();
 
@@ -1171,9 +1172,9 @@ export function apply(ctx, config = {}) {
     '1. Stage 0-1: Call `spec_ingest`, then delegate `subagent(agent_preset="spec-architect", ...)` -> `.spec2rtl/summaries.md`, coarse acyclic DAG `.spec2rtl/plan.json` (do NOT split <10-line combinational glue into extra modules), `.spec2rtl/info_dictionary.json`, and pass `spec_verify(target="contract")`.\n' +
     '2. Stage 2 Wave Coding:\n' +
     '   - Wait for `subagent(agent_preset="python-golden-coder", ...)` to finish and pass `python_golden_test` BEFORE spawning `rtl-workhorse` (never spawn both simultaneously).\n' +
-    '   - Compact Pipeline (1-3 modules): Fast-Track 3-Subagent Pipeline (`python-golden-coder` batch -> ONE single `subagent(agent_preset="rtl-workhorse", ...)` implementing & closing `W0 -> W1 -> top` strictly Wave-by-Wave; never combine unverified Wave 0 and Wave 1+ files in one patch).\n' +
-    '   - Multi-Module / Multi-Question (>= 4 modules): Run 1 `subagent(agent_preset="python-golden-coder", ...)` batch (`spec_verify(target="pseudocode", subfunction_name="all")` -> Python golden + `*_vectors.json` -> `python_golden_test(..., subfunction_name="all")`), then spawn **parallel `subagent(agent_preset="rtl-workhorse", ...)` calls for Wave 0 leaf modules ONLY in ONE turn**, wait for all Wave 0 `rtl_verify_all` signoffs, and ONLY THEN spawn `subagent(agent_preset="rtl-workhorse", ...)` for Wave 1 `top_module`.\n' +
-    '3. Stage 3 Reflection: On >=2 failures, dispatch `subagent(agent_preset="reflection-auditor", ...)` (`vcd_inspect`, `rtl_compare_cycles`) for Choice 1..4.\n' +
+    '   - Same-Wave Parallel Leaf Fan-Out (`native_sv` with >= 2 Wave-0 leaves): When `target_flow === "native_sv"` and Wave 0 has `>= 2` independent leaf modules (`calls: []`), spawn **parallel `subagent(agent_preset="rtl-workhorse", ...)` calls in ONE turn** (1 worker per Wave-0 leaf, each scoped strictly to its own `rtl/<leaf>.sv` + `rtl_verify_all`), wait for all Wave-0 leaves to pass, and ONLY THEN spawn 1 `subagent(agent_preset="rtl-workhorse", ...)` for Wave 1 (`top_module`).\n' +
+    '   - Single-Leaf / `quartus_cyclone2` Compact Pipeline: Dispatch ONE `subagent(agent_preset="rtl-workhorse", ...)` implementing & closing `W0 -> W1 -> top` strictly Wave-by-Wave (never combine unverified Wave 0 and Wave 1+ files in one patch).\n' +
+    '3. Stage 3 Reflection: Only dispatch `subagent(agent_preset="reflection-auditor", ...)` (`vcd_inspect`, `rtl_compare_cycles`) when `lint_clean=true` and simulation/waveform failed (`sv_verified=false`); when `lint_clean=false` (compile/width/latch error), dispatch `rtl-workhorse` directly. NEVER spawn `rtl-workhorse` while `reflection-auditor` is still running.\n' +
     '4. Stage 4 Signoff: Confirm `rtl_verify_all` / `yosys_synth` / `quartus_compile` 0-latch signoff on `top_module` and `.spec2rtl/ppa_report.json`.\n' +
     'CHAT / NO-WORKSPACE RULE: If `<spec2rtl_no_workspace_mode>` is active or the user asks a conceptual/explanation question without requesting file creation or EDA verification, answer directly in chat without calling `spec_ingest` or spawning subagents.\n' +
     'SPEED RULES: End your turn immediately after spawning `subagent(...)`; never poll `wait_agent`/`list_agents` or repeat `read`/`glob`; once COMPLETED, reply immediately.';
@@ -1754,9 +1755,23 @@ export function apply(ctx, config = {}) {
       station.liveThinking = `${station.liveThinking || ''}${chunk.text}`.slice(-1200);
       station.updatedAt = new Date().toISOString();
       emitKitchenStreamThrottled(cwd);
+      const diskKey = normKey(cwd);
+      const nowMs = Date.now();
+      if (nowMs - (lastActivityDiskSaveByCwd.get(diskKey) || 0) >= 10_000) {
+        lastActivityDiskSaveByCwd.set(diskKey, nowMs);
+        capCollection(lastActivityDiskSaveByCwd, 32);
+        saveKitchenActivity(cwd);
+      }
     } else if (chunk.type === 'text-delta' && chunk.text) {
       station.liveReplyDraft = `${station.liveReplyDraft || ''}${chunk.text}`.slice(-800);
       station.updatedAt = new Date().toISOString();
+      const diskKey = normKey(cwd);
+      const nowMs = Date.now();
+      if (nowMs - (lastActivityDiskSaveByCwd.get(diskKey) || 0) >= 10_000) {
+        lastActivityDiskSaveByCwd.set(diskKey, nowMs);
+        capCollection(lastActivityDiskSaveByCwd, 32);
+        saveKitchenActivity(cwd);
+      }
     }
   });
 
@@ -1839,6 +1854,54 @@ export function apply(ctx, config = {}) {
           ? 'Hard Abstention Gate (choice_4_human): Stop retrying tools and return a concise blocker summary to the orchestrator immediately.'
           : 'Hard Abstention Gate (choice_4_human): Pipeline is awaiting human review. Do NOT spawn more subagents — present the concise blocker summary and design question to the user immediately.',
       };
+    }
+
+    if (!isChildSubagent(exec.agent) && exec.name === 'subagent') {
+      const reqPreset = String(exec.arguments?.agent_preset || exec.arguments?.agentPreset || '').trim();
+      const targetNorm = normKey(cwd);
+      const agentsSvc = ctx.get?.('agents');
+      const canCheckLive = typeof agentsSvc?.get === 'function';
+      const activeRoles = new Set();
+      for (const [sid, entry] of activeSubagents.entries()) {
+        if (canCheckLive) {
+          const live = agentsSvc.get(sid);
+          if (!live || live.disposed) {
+            activeSubagents.delete(sid);
+            continue;
+          }
+        }
+        if (entry?.cwd && normKey(entry.cwd) === targetNorm) {
+          const metaRole = agentMetaById.get(sid)?.role || '';
+          if (metaRole) activeRoles.add(metaRole);
+        }
+      }
+      if (activeRoles.has('reflection-auditor') && (reqPreset === 'rtl-workhorse' || reqPreset === 'coder-workhorse')) {
+        const denyMsg =
+          'Wait for active "reflection-auditor" subagent to finish waveform diagnosis before spawning "rtl-workhorse". End your turn now so DSH wakes you on completion.';
+        const blockedEntry = [...stationPre.toolCalls].reverse().find((c) => c.callId === callId);
+        if (blockedEntry) {
+          blockedEntry.status = 'error';
+          blockedEntry.resultSummary = clipText(denyMsg, 140);
+        }
+        saveKitchenActivity(cwd);
+        studioEvents.emit('updated', { cwd });
+        return { kind: 'deny', reason: denyMsg };
+      }
+      if (
+        (activeRoles.has('rtl-workhorse') || activeRoles.has('coder-workhorse')) &&
+        reqPreset === 'reflection-auditor'
+      ) {
+        const denyMsg =
+          'Wait for active "rtl-workhorse" subagent to finish before spawning "reflection-auditor". End your turn now so DSH wakes you on completion.';
+        const blockedEntry = [...stationPre.toolCalls].reverse().find((c) => c.callId === callId);
+        if (blockedEntry) {
+          blockedEntry.status = 'error';
+          blockedEntry.resultSummary = clipText(denyMsg, 140);
+        }
+        saveKitchenActivity(cwd);
+        studioEvents.emit('updated', { cwd });
+        return { kind: 'deny', reason: denyMsg };
+      }
     }
 
     const res = await handleHookEvent(
@@ -2006,23 +2069,29 @@ export function apply(ctx, config = {}) {
     child.inject(makeMessage(buildSubagentFastStartBrief(cwd, role, state, { codeMode: codeModeEnabled })));
 
     // Restrict subagent tools per role (use `deny` because `allow` rejects preset-scoped/absent tool names in @deepseek-ai/dsh-tools)
-    if (role && child.ctx?.tools?.restrict) {
+    // Also hide depth-forbidden delegation tools from ALL depth-1 child subagents (ACI Tool Schema Pruning)
+    if (child.ctx?.tools?.restrict) {
+      const CHILD_DELEGATION_DENY = ['subagent', 'wait_agent', 'list_agents'];
       try {
         if (role === 'spec-architect' || role === 'pseudo-coder') {
           child.ctx.tools.restrict({
-            deny: ['python_golden_test', 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
+            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
           });
         } else if (role === 'spec-verifier') {
           child.ctx.tools.restrict({
-            deny: ['python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
+            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
           });
         } else if (role === 'reflection-auditor') {
           child.ctx.tools.restrict({
-            deny: ['python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all'],
+            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all'],
           });
         } else if (role === 'python-golden-coder') {
           child.ctx.tools.restrict({
-            deny: ['cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
+            deny: [...CHILD_DELEGATION_DENY, 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
+          });
+        } else {
+          child.ctx.tools.restrict({
+            deny: CHILD_DELEGATION_DENY,
           });
         }
       } catch {

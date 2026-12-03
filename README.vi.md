@@ -7,7 +7,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-111111.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-111111.svg)](https://nodejs.org)
-[![Tests](https://img.shields.io/badge/Tests-34%2F34%20Passing-1a4be0.svg)](#kiểm-thử--xác-minh)
+[![Tests](https://img.shields.io/badge/Tests-35%2F35%20Passing-1a4be0.svg)](#kiểm-thử--xác-minh)
 [![EDA](https://img.shields.io/badge/EDA-Verilator%20%7C%20Icarus%20%7C%20Yosys%20%7C%20Quartus-111111.svg)](docs/ARCHITECTURE.md)
 
 [English](README.md) | **Tiếng Việt**
@@ -55,7 +55,7 @@ flowchart LR
   CP -.-> RA
 ```
 
-Xem chi tiết kỹ thuật tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md) và đánh giá tối ưu Harness `v1.1.0`–`v1.2.0` cùng bộ chuẩn NIST FIPS tại [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md).
+Xem chi tiết kỹ thuật tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DECISION_CONTROL_PLANE.md](docs/DECISION_CONTROL_PLANE.md) và đánh giá tối ưu Harness `v1.1.0`–`v1.3.0`, Dynamic Timeout thông minh và bộ chuẩn NIST FIPS tại [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md).
 
 ---
 
@@ -100,17 +100,18 @@ Tất cả benchmark đều chạy khép kín ở chế độ headless với **c
 | `m10` (`Code=ON · Dec=OFF`) | 551.03s | -7.62% | **16** | 54.00% | 28,891 | **\$0.02769** | **-26.83%** | PASS (0 latch) |
 | **`m11` (`Code=ON · Dec=ON v2 · v1.1.0`)** | **395.96s** | **-33.62%** | **30** | **71.00%** | **18,134** | **\$0.02809** | **-25.77%** | **PASS (0 latch)** |
 | **`m11` (`Code=ON · Dec=ON v2 · v1.2.0`)** | **394.46s** | **-33.87%** | **29** | **73.98%** | **19,414** | **\$0.02656** | **-29.81%** | **PASS (0 latch)** |
+| **`m11` (`Code=ON · Dec=ON v2 · v1.3.0`)** | **307.17s** | **-48.50%** | **46** | **75.01%** | **15,677** | **\$0.03119** | **-17.57%** | **PASS (0 latch)** |
 
-### 5. Bộ 3 Chuẩn Mật Mã Chính Thức NIST FIPS (`v1.1.0` → `v1.2.0`, Chỉ Dùng `cx/gpt-6-luna`)
+### 5. Bộ 3 Chuẩn Mật Mã Chính Thức NIST FIPS (`v1.1.0` → `v1.3.0`, Chỉ Dùng `cx/gpt-6-luna`)
 
-Tổng hợp RTL trực tiếp từ đặc tả chính thức NIST PDF/text (**FIPS 197 AES-128**, **FIPS 198-1 + 180-4 HMAC-SHA-256**, **FIPS 186-5 DSS-ECDSA**) với **10 nâng cấp kiến trúc tổng quát `v1.2.0`** (không overfit, không hardcode tham số benchmark):
+Tổng hợp RTL trực tiếp từ đặc tả chính thức NIST PDF/text (**FIPS 197 AES-128**, **FIPS 198-1 + 180-4 HMAC-SHA-256**, **FIPS 186-5 DSS-ECDSA**) với **10 bản vá chuẩn xác `v1.2.0` + 4 tối ưu tốc độ bất biến `v1.3.0` + Dynamic Timeout thông minh 7 kịch bản** (0 overfit):
 
-| Chuẩn NIST | `v1.1.0 m00` (Mốc Gốc) | `v1.1.0 m11` (Trước Fix) | `v1.2.0 m11` (Sau Fix) | Kết Quả Phần Cứng / Cải Thiện |
+| Chuẩn NIST | `v1.1.0 m00` (Mốc Gốc) | `v1.1.0 m11` (Trước Fix) | `v1.2.0 m11` (10 Fix) | `v1.3.0 m11` (Tăng Tốc Bất Biến + Dynamic Timeout) |
 |---|---|---|---|---|
-| **AES-128** (FIPS 197) | PASS · 829.76s · 53 bước · \$0.05179 | FAIL · 948.62s · 86 bước · \$0.08925 | **PASS · 796.15s · 48 bước · \$0.05197** | **0 latch · 5,329 cells · 6 DFF** (nhanh & ít bước hơn `m00`) |
-| **HMAC-SHA-256** (FIPS 198-1) | PASS · 957.68s · 68 bước · \$0.06546 | FAIL · 1,649.63s · 179 bước · \$0.16789 | **PASS · 1,147.18s · 40 bước · \$0.05274** | **0 latch · 1,898 cells · 37 DFF** (`-41.2%` bước, `-19.4%` chi phí so với `m00`) |
-| **DSS-ECDSA** (FIPS 186-5) | FAIL (timeout) · 1,800.05s · 147 bước · \$0.14101 | FAIL · 941.48s · 85 bước · \$0.08741 | **PASS · 1,800.05s · 53 bước · \$0.08837** | **0 latch · 580 cells · 66 DFF · 8/8 Sign/Verify/Reject** |
-| **Tổng 3 Chuẩn** | **2/3 (66.7%)** · 268 bước · \$0.25826 | **0/3 (0.0%)** · 350 bước · \$0.34455 | **3/3 (100.0%) · 141 bước · \$0.19308** | **`0% → 100%` pass · `-59.7%` bước · `-44.0%` chi phí so với `v1.1.0 m11`** |
+| **AES-128** (FIPS 197) | PASS · 829.76s · 53 bước · \$0.05179 | FAIL · 948.62s · 86 bước · \$0.08925 | PASS · 796.15s · 48 bước · \$0.05197 | **PASS (`completed`) · 755.48s · 54 bước · \$0.05365** (`0` latch, `5,283` cells) |
+| **HMAC-SHA-256** (FIPS 198-1) | PASS · 957.68s · 68 bước · \$0.06546 | FAIL · 1,649.63s · 179 bước · \$0.16789 | PASS · 1,147.18s · 40 bước · \$0.05274 | **PASS (`completed`) · 867.38s (`-24.4%`) · 45 bước · \$0.04642** (`0` latch, `1,911` cells) |
+| **DSS-ECDSA** (FIPS 186-5) | FAIL (timeout) · 1,800.05s · 147 bước · \$0.14101 | FAIL · 941.48s · 85 bước · \$0.08741 | PASS (`reflection` 1800s) · 53 bước · \$0.08837 | **PASS (`completed`) · 1,387.34s (`-22.9%`) · 57 bước · \$0.08498** (`0` latch, `971` cells, `84.33%` cache) |
+| **Tổng 3 Chuẩn** | **2/3 (66.7%)** · 3,587.49s · \$0.25826 | **0/3 (0.0%)** · 3,539.73s · \$0.34455 | **3/3 (2/3 completed)** · 3,743.38s · \$0.19308 | **3/3 (`100%` completed) · 3,010.20s (`-19.6%` vs v1.2, `-16.1%` vs m00) · \$0.18505 (`-28.3%` vs m00)** |
 
 Xem báo cáo, phân tích SOTA Harness và câu lệnh tái lập đầy đủ tại [docs/BENCHMARKS.md](docs/BENCHMARKS.md) và [docs/HARNESS_EVALUATION.md](docs/HARNESS_EVALUATION.md).
 
@@ -155,7 +156,7 @@ Truy cập `http://127.0.0.1:3080` để làm việc với giao diện Chat + Co
 ### 3. Kiểm Thử & Xác Minh
 
 ```bash
-# Chạy toàn bộ bộ test tự động (34 test cases)
+# Chạy toàn bộ bộ test tự động (35 test cases)
 npm test
 
 # Kiểm tra cấu hình runtime & danh sách model đã mở rộng

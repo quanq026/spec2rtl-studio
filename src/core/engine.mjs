@@ -1946,6 +1946,14 @@ export function formatWakeupBanner(state) {
   ];
   if (pyPending.length > 0 && state.contract_locked) parts.push(`Python Pending: [${pyPending.join(', ')}]`);
   if (readyNames.length > 0) parts.push(`Ready Wave: [${readyNames.join(', ')}]`);
+  if (state.phase === PHASES.REFLECTION) {
+    const active = getActiveSubfunction(state);
+    if (active && !active.lint_clean) {
+      parts.push(`Reflection: compile/lint error on "${active.name}" (dispatch rtl-workhorse directly; skip reflection-auditor until lint_clean=true)`);
+    } else {
+      parts.push(`Reflection: waveform/sim mismatch on "${active?.name || 'module'}" (use reflection-auditor -> rtl-workhorse)`);
+    }
+  }
   if (state.phase === PHASES.SYNTHESIS_SIGNOFF) {
     parts.push(`Next: Stage 4 Signoff on "${state.top_module || 'top'}"`);
   }
@@ -2036,6 +2044,16 @@ export function evaluatePreToolGateSync(cwd, payload = {}) {
       appendTrace(cwd, 'PreToolUse_Deny', { toolName, preset, reason });
       return { decision: 'deny', reason };
     }
+    if (preset === 'reflection-auditor') {
+      const active = getActiveSubfunction(state);
+      const lastCat = String(state.reflection?.last_failure_category || '');
+      const isCompileLintCategory = ['syntax_unsynthesizable', 'bitwidth_truncation', 'inferred_latch'].includes(lastCat);
+      if (active && !active.lint_clean && !active.sv_verified && (state.subfunctions.length <= 1 || isCompileLintCategory)) {
+        const reason = `Blocked by Lint-First Reflection Gate: "${active.name}" is failing compile/lint (${lastCat || 'lint_clean=false'}), so no valid simulation waveform exists yet. Dispatch "rtl-workhorse" directly to fix Verilator/Yosys errors first; use "reflection-auditor" only for simulation/waveform mismatches after lint_clean=true.`;
+        appendTrace(cwd, 'PreToolUse_Deny', { toolName, preset, reason });
+        return { decision: 'deny', reason };
+      }
+    }
   }
 
   if (SHELL_TOOLS.has(toolName) || EDA_TOOLS.has(toolName)) {
@@ -2122,16 +2140,63 @@ export function evaluatePreToolGateSync(cwd, payload = {}) {
           return { decision: 'deny', reason };
         }
       }
+
+      if (
+        role === 'rtl_code' &&
+        (agentRole === 'rtl-workhorse' || agentRole === 'coder-workhorse') &&
+        explicitSf &&
+        isSubfunctionVerified(explicitSf, flow) &&
+        state.phase !== PHASES.COMPLETED &&
+        explicitSf.name !== state.top_module &&
+        state.reflection?.last_choice !== 'choice_2_upstream' &&
+        state.reflection?.last_decision?.choice !== 'choice_2_upstream'
+      ) {
+        const unverifiedCaller = state.subfunctions.find(
+          (caller) =>
+            caller.name !== explicitSf.name &&
+            Array.isArray(caller.calls) &&
+            caller.calls.includes(explicitSf.name) &&
+            !isSubfunctionVerified(caller, flow)
+        );
+        if (unverifiedCaller) {
+          const reason = `Blocked by Verified Callee Lock: Submodule "${explicitSf.name}" ALREADY passed all 3 EDA gates (0 latches). Keep "${explicitSf.name}" intact and fix caller "${unverifiedCaller.name}" instead (unless Reflection explicitly routes to Choice 2 upstream repair).`;
+          appendTrace(cwd, 'PreToolUse_Deny', { toolName, relPath, reason });
+          return { decision: 'deny', reason };
+        }
+      }
     }
   }
 
   return { decision: 'allow' };
 }
 
+const stateLocksByCwd = new Map();
+
+async function withWorkspaceStateLock(cwd, fn) {
+  const key = process.platform === 'win32' ? path.resolve(cwd || process.cwd()).toLowerCase() : path.resolve(cwd || process.cwd());
+  const prev = stateLocksByCwd.get(key) || Promise.resolve();
+  let release = () => {};
+  const next = new Promise((res) => { release = res; });
+  const tail = prev.catch(() => {}).then(() => next);
+  stateLocksByCwd.set(key, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (stateLocksByCwd.get(key) === tail) stateLocksByCwd.delete(key);
+  }
+}
+
 /**
- * Main async hook & tool dispatcher for DSH RTL Studio.
+ * Main async hook & tool dispatcher for DSH RTL Studio (serialized per workspace to prevent state.json lost updates under parallel Wave subagents).
  */
 export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}) {
+  const cwd = cwdOverride || payload?.cwd || process.cwd();
+  return withWorkspaceStateLock(cwd, () => handleHookEventUnlocked(eventName, payload, cwd, deps));
+}
+
+async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {}) {
   const cwd = cwdOverride || payload?.cwd || process.cwd();
   const router = deps.decisionRouter || createDecisionRouter();
   const state = loadState(cwd);
@@ -2673,16 +2738,19 @@ export async function handleHookEvent(eventName, payload, cwdOverride, deps = {}
                     `Present structured Observation, Attempts, and Design Question to the engineer.`
                   );
                 } else if (effectiveRoute === 'choice_2_upstream') {
+                  state.reflection.last_choice = 'choice_2_upstream';
                   contexts.push(
                     `[Adaptive Reflection Router -> choice_2_upstream (conf=${d3.confidence}, driver=${d3.driver})] ` +
                     `Inspect upstream callees [${(targetSf?.calls || []).join(', ')}] and waveform delta with "reflection-auditor" before editing current module.`
                   );
                 } else if (effectiveRoute === 'choice_1_spec') {
+                  state.reflection.last_choice = 'choice_1_spec';
                   contexts.push(
                     `[Adaptive Reflection Router -> choice_1_spec (conf=${d3.confidence}, driver=${d3.driver})] ` +
                     `Audit SPEC / info_dictionary contract alignment for "${targetSf?.name || 'current module'}" before retrying.`
                   );
                 } else {
+                  state.reflection.last_choice = effectiveRoute || 'choice_3_current';
                   const flagsSuffix =
                     Array.isArray(d2.cooccurringFlags) && d2.cooccurringFlags.length > 1
                       ? ` flags=[${d2.cooccurringFlags.join('+')}]`

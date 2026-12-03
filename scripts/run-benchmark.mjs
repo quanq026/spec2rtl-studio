@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolveEdaTool, runEdaCommand, parseYosysStatOutput, winPathToWsl } from '../src/host/eda-runner.mjs';
 import { loadState } from '../src/core/engine.mjs';
+import { createDynamicRunWatchdog } from '../src/core/dynamic-timeout.mjs';
 import { calculateStepCost, summarizeWorkspaceCost } from '../src/core/cost-tracker.mjs';
 import { createDecisionRouter, parseToggleFlag } from '../src/core/decision-router.mjs';
 import { writeExpandedRuntimeModelPatch } from '../src/host/model-patch.mjs';
@@ -295,6 +296,8 @@ function parseCliArgs(argv) {
     cases: null,
     outDir: path.join(PKG_ROOT, '.benchmark-runs'),
     timeoutSec: 900,
+    dynamicTimeout: 'on',
+    maxTimeoutSec: 0,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -309,6 +312,10 @@ function parseCliArgs(argv) {
       opts.codeMode = parseToggleFlag(argv[++i], false) ? 'on' : 'off';
     } else if (arg === '--decision-model' && argv[i + 1]) {
       opts.decisionModel = parseToggleFlag(argv[++i], true) ? 'on' : 'off';
+    } else if (arg === '--dynamic-timeout' && argv[i + 1]) {
+      opts.dynamicTimeout = parseToggleFlag(argv[++i], true) ? 'on' : 'off';
+    } else if (arg === '--max-timeout-sec' && argv[i + 1]) {
+      opts.maxTimeoutSec = Math.max(0, Number(argv[++i]) || 0);
     } else if (arg === '--economy-model' && argv[i + 1]) {
       opts.economyModel = String(argv[++i]).trim();
     } else if (arg === '--frontier-model' && argv[i + 1]) {
@@ -790,27 +797,63 @@ function runHeadlessCase(benchCase, caseDir, timeoutSec, runOpts = {}) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    const useDynamic = runOpts.dynamicTimeout !== 'off';
+    let staticTimer = null;
+    let watchdog = null;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { child.kill('SIGKILL'); } catch {}
-    }, timeoutSec * 1000);
+    if (useDynamic) {
+      watchdog = createDynamicRunWatchdog({
+        cwd: caseDir,
+        child,
+        baseTimeoutSec: timeoutSec,
+        maxTimeoutSec: Number(runOpts.maxTimeoutSec || 0),
+        onEvent: (ev) => {
+          if (ev.type === 'extended') {
+            console.error(`[bench][watchdog] ${benchCase.id}: extended budget -> ${ev.budgetSec}s (${ev.reason})`);
+          } else if (ev.type === 'stop') {
+            timedOut = Boolean(ev.timedOut);
+            console.error(`[bench][watchdog] ${benchCase.id}: stop (${ev.reason}, timedOut=${timedOut}, budget=${ev.budgetSec}s)`);
+          }
+        },
+      });
+    } else {
+      staticTimer = setTimeout(() => {
+        timedOut = true;
+        try { child.kill('SIGKILL'); } catch {}
+      }, timeoutSec * 1000);
+    }
 
-    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.stdout.on('data', (d) => {
+      stdout += d.toString('utf8');
+      watchdog?.notifyStreamActivity();
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString('utf8');
+      watchdog?.notifyStreamActivity();
+    });
 
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (staticTimer) clearTimeout(staticTimer);
+      watchdog?.stop();
+      const watchdogSummary = watchdog
+        ? watchdog.getSummary()
+        : { dynamicEnabled: false, timedOut, terminationReason: timedOut ? 'STATIC_TIMEOUT' : 'NORMAL_EXIT', finalBudgetSec: timeoutSec };
+      const finalTimedOut = Boolean(watchdogSummary.timedOut);
+      const effectiveExit =
+        watchdogSummary.terminationReason === 'COMPLETED_SETTLE_HARVEST'
+          ? 0
+          : (code ?? (finalTimedOut ? 124 : 1));
       const durationSec = Number(((Date.now() - startedAt) / 1000).toFixed(2));
       const jsonOutPath = path.join(caseDir, '.ext_oracle', 'headless_stdout.log');
       fs.mkdirSync(path.dirname(jsonOutPath), { recursive: true });
       fs.writeFileSync(jsonOutPath, stdout, 'utf8');
       resolve({
-        exitCode: code ?? (timedOut ? 124 : 1),
-        timedOut,
+        exitCode: effectiveExit,
+        timedOut: finalTimedOut,
         durationSec,
         stdoutBytes: Buffer.byteLength(stdout, 'utf8'),
         stderrTail: stderr.trim().slice(-600),
+        watchdog: watchdogSummary,
       });
     });
 
@@ -977,6 +1020,7 @@ async function runSingleBenchCase(benchCase, caseDir, timeoutSec, runOpts) {
     exitCode: run.exitCode,
     timedOut: run.timedOut,
     durationSec: run.durationSec,
+    watchdog: run.watchdog || null,
     status: state.phase,
     humanInterventions: state.metrics?.human_interventions ?? 0,
     subfunctionsCount: Array.isArray(state.subfunctions) ? state.subfunctions.length : 0,
