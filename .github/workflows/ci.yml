@@ -77,13 +77,15 @@ jobs:
             assert.equal(tier.tier, "economy_low");
 
             const resolved = resolveConcreteModelSelection({
-              tier: "economy_low",
+              allocation: tier,
               baseSelection: { provider: "llm-pi-ai", model: "cx/gpt-6-luna(xhigh)" },
-              availableModels: ["cx/gpt-6-luna(low)", "cx/gpt-6-luna(medium)", "cx/gpt-6-luna(high)", "cx/gpt-6-luna(xhigh)"],
+              catalogModelsByProvider: {
+                "llm-pi-ai": new Set(["cx/gpt-6-luna(low)", "cx/gpt-6-luna(medium)", "cx/gpt-6-luna(high)", "cx/gpt-6-luna(xhigh)"]),
+              },
             });
             assert.equal(resolved.model, "cx/gpt-6-luna(low)");
 
-            const cost = calculateStepCost({ model: "cx/gpt-6-luna(low)", inputTokens: 10000, cacheReadTokens: 0, outputTokens: 1000 });
-            assert.ok(cost.totalUsd > 0);
+            const cost = calculateStepCost({ inputTokens: 10000, cacheReadTokens: 0, outputTokens: 1000 }, "cx/gpt-6-luna(low)");
+            assert.ok(cost.totalCostUsd > 0);
             console.log("Core Control Plane & Cost Tracker smoke tests OK");
           '

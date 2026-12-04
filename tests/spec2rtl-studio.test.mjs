@@ -4462,8 +4462,15 @@ test('33. Harness v1.1.0: Yosys-0.9-clean RAG corpus, role-gated Auto-RAG, ACI o
         'utf8'
       );
       const yFail = await tools.get('yosys_synth').execute({ files: ['rtl/bad_typedef.sv'], top: 'bad_typedef' });
-      assert.equal(yFail.ok, false);
-      assert.match(yFail.summary, /\[Yosys 0\.9 Hint\].*localparam/i);
+      if (!yFail.ok) {
+        assert.match(yFail.summary, /\[Yosys 0\.9 Hint\].*localparam/i);
+      } else {
+        // Newer Yosys (0.20+, e.g. Debian Bookworm Docker image) natively supports `typedef enum`
+        assert.equal(yFail.latch_count, 0);
+        fs.writeFileSync(path.join(ws, 'rtl', 'bad_syntax.sv'), 'module bad_syntax(input wire a, output wire y); assign y = ; endmodule\n', 'utf8');
+        const ySyntaxFail = await tools.get('yosys_synth').execute({ files: ['rtl/bad_syntax.sv'], top: 'bad_syntax' });
+        assert.equal(ySyntaxFail.ok, false);
+      }
     }
 
     if (ivTool.found && yosysTool.found) {
@@ -5929,6 +5936,14 @@ test('37. Container Web Bind Resolution, CLI Flags, and Docker / GHCR Invariants
 
   // 37.1 resolveWebBindHost maps container/auto (and container-only 0.0.0.0) to concrete non-wildcard IPv4
   assert.equal(resolveWebBindHost('', { interfaces: fakeIfaces, isContainer: false }), '');
+
+  // 37.0 parseYosysStatOutput detects Yosys 0.23+ always_comb proc_dlatch ERROR before `stat` runs and ignores "No latch inferred"
+  const y23Latch = parseYosysStatOutput("ERROR: Latch inferred for signal `\\sync_fifo.\\dout' from `always_comb' process.\n");
+  assert.equal(y23Latch.latch_count, 1);
+  assert.equal(y23Latch.latch_warnings.length, 1);
+  const yNoLatch = parseYosysStatOutput("2.4. Executing PROC_DLATCH pass.\nNo latch inferred for signal `\\m.\\y' from process `\\m.$proc$1'.\n");
+  assert.equal(yNoLatch.latch_count, 0);
+  assert.equal(yNoLatch.latch_warnings.length, 0);
   assert.equal(resolveWebBindHost('127.0.0.1', { interfaces: fakeIfaces, isContainer: false }), '127.0.0.1');
   assert.equal(resolveWebBindHost('container', { interfaces: fakeIfaces, isContainer: true }), '172.17.0.2');
   assert.equal(resolveWebBindHost('auto', { interfaces: fakeIfaces, isContainer: false }), '172.17.0.2');

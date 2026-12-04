@@ -47,7 +47,7 @@ import {
 } from '../core/quartus-project.mjs';
 import { inspectVcdDelta, compareCycles4State, generateGoldenVerilogTestbench, parseJsonPreservingLargeInts } from '../core/vcd-and-cycles.mjs';
 import { retrieveHardwarePatterns, formatRagContextBlock } from '../rag/rag-corpus.mjs';
-import { runEdaCommand, resolveEdaTool, resolvePythonTestRunner, parseYosysStatOutput, winPathToWsl } from './eda-runner.mjs';
+import { runEdaCommand, resolveEdaTool, resolvePythonTestRunner, getVerilatorMajorVersion, parseYosysStatOutput, winPathToWsl } from './eda-runner.mjs';
 
 function resolveDefineTool() {
   return resolveDshDep('@deepseek-ai/dsh-tools').defineTool;
@@ -572,10 +572,12 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           if (bestSf?.name) resolvedTop = bestSf.name;
         }
         const topArgs = resolvedTop ? ['--top-module', resolvedTop] : [];
+        const vMajor = await getVerilatorMajorVersion({ cwd, signal: exec?.signal });
+        const v5CompatFlags = vMajor >= 5 ? ['-Wno-EOFNEWLINE'] : [];
 
         const res = await runEdaCommand(
           'verilator',
-          ['--lint-only', '-Wall', '-Wno-DECLFILENAME', '-Wno-TIMESCALEMOD', ...topArgs, ...lintTargets],
+          ['--lint-only', '-Wall', '-Wno-DECLFILENAME', '-Wno-TIMESCALEMOD', ...v5CompatFlags, ...topArgs, ...lintTargets],
           { cwd, timeoutMs: 30000, signal: exec?.signal }
         );
         const rawText = [res.stdout, res.stderr].filter(Boolean).join('\n');

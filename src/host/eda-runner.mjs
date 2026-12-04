@@ -17,10 +17,35 @@ export const DEFAULT_WSL_DISTRO = process.env.SPEC2RTL_WSL_DISTRO || 'Ubuntu-22.
 /** Cache resolved tool locations during process lifetime (cleared in tests via resetEdaToolCache()). */
 const toolResolutionCache = new Map();
 let cachedPythonTestRunner = null;
+let cachedVerilatorMajor = null;
 
 export function resetEdaToolCache() {
   toolResolutionCache.clear();
   cachedPythonTestRunner = null;
+  cachedVerilatorMajor = null;
+}
+
+/**
+ * Detect and cache Verilator major version (e.g. 4 on Ubuntu 22.04, 5 on Debian Bookworm+)
+ * so version-specific warning flags like `-Wno-EOFNEWLINE` (added in Verilator 5) are only
+ * appended where supported.
+ */
+export async function getVerilatorMajorVersion(options = {}) {
+  if (!options.noCache && cachedVerilatorMajor !== null) {
+    return cachedVerilatorMajor;
+  }
+  const res = await runEdaCommand('verilator', ['--version'], {
+    cwd: options.cwd || process.cwd(),
+    timeoutMs: 4000,
+    signal: options.signal,
+  });
+  const text = [res.stdout, res.stderr].filter(Boolean).join('\n');
+  const m = text.match(/Verilator\s+(\d+)/i);
+  const major = m ? Number(m[1]) : 0;
+  if (!options.noCache && res.available !== false) {
+    cachedVerilatorMajor = major;
+  }
+  return major;
 }
 
 /**
@@ -311,9 +336,10 @@ export function parseYosysStatOutput(rawText = '') {
 
   if (!text) return result;
 
-  // Detect inferred-latch warnings printed by Yosys `proc_dlatch`
+  // Detect inferred-latch warnings/errors printed by Yosys `proc_dlatch` (Yosys 0.9 emits Warning, Yosys 0.23+ emits ERROR for always_comb)
   for (const line of text.split(/\r?\n/)) {
-    if (/latch/i.test(line) && (/warning/i.test(line) || /\$dlatch/i.test(line))) {
+    if (/\bno\s+latch\s+inferred/i.test(line)) continue;
+    if (/latch/i.test(line) && (/(?:warning|error)/i.test(line) || /\$dlatch/i.test(line))) {
       result.latch_warnings.push(line.trim());
     }
   }
@@ -391,6 +417,11 @@ export function parseYosysStatOutput(rawText = '') {
         inCells = false;
       }
     }
+  }
+
+  if (result.latch_count === 0 && result.latch_warnings.length > 0) {
+    const inferredHits = result.latch_warnings.filter((l) => !/\bno\s+latch\s+inferred/i.test(l) && /(?:error|warning)[^\n]*latch\s+inferred|\$dlatch/i.test(l)).length;
+    if (inferredHits > 0) result.latch_count = inferredHits;
   }
 
   return result;
