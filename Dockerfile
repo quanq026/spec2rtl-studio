@@ -36,6 +36,13 @@ RUN git apply /tmp/runtime-ui-no-workspace.patch \
      NODE_OPTIONS="--max-old-space-size=6144" \
      pnpm run build:artifacts \
   && rm -rf .git .release \
+       apps/desktop apps/desktop-host apps/desktop-publisher website benchmarks \
+       node_modules/.pnpm/electron@* \
+       node_modules/.pnpm/@electron+* \
+       node_modules/.pnpm/app-builder-bin@* \
+       node_modules/.pnpm/7zip-bin@* \
+       node_modules/.pnpm/playwright*@* \
+       node_modules/.pnpm/@playwright+* \
   && find . -name '*.tsbuildinfo' -delete \
   && find apps/web/dist -name '*.map' -delete
 

@@ -72,7 +72,7 @@ jobs:
             import { COMPUTE_TIERS, decideComputeAllocation, resolveConcreteModelSelection } from "./src/core/decision-router.mjs";
             import { calculateStepCost } from "./src/core/cost-tracker.mjs";
 
-            assert.equal(COMPUTE_TIERS.length, 4);
+            assert.equal(Object.keys(COMPUTE_TIERS).length, 4);
             const tier = decideComputeAllocation({ role: "rtl-orchestrator", failureStreak: 0 });
             assert.equal(tier.tier, "economy_low");
 
