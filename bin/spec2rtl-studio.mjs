@@ -26,7 +26,37 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PKG_ROOT = path.resolve(__dirname, '..');
 
-function parseArgs(argv) {
+function parseTrustedHostsList(raw) {
+  return String(raw || '')
+    .split(/[,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function resolveWebBindHost(rawHost, options = {}) {
+  const input = String(rawHost ?? '').trim();
+  if (!input) return '';
+  const isContainer =
+    typeof options.isContainer === 'boolean'
+      ? options.isContainer
+      : process.env.SPEC2RTL_CONTAINER === '1' || fs.existsSync('/.dockerenv');
+  const lower = input.toLowerCase();
+  if (lower === 'container' || lower === 'auto' || (isContainer && (lower === '0.0.0.0' || lower === '::'))) {
+    const ifaces = options.interfaces || os.networkInterfaces();
+    for (const entries of Object.values(ifaces || {})) {
+      for (const entry of entries || []) {
+        const fam = entry?.family === 4 || entry?.family === 'IPv4';
+        if (fam && !entry.internal && entry.address && entry.address !== '0.0.0.0') {
+          return entry.address;
+        }
+      }
+    }
+    return '127.0.0.1';
+  }
+  return input;
+}
+
+export function parseArgs(argv, env = process.env) {
   const modes = new Set(['web', 'headless', 'test', 'dump', 'setup']);
   let mode = 'web';
   let idx = 0;
@@ -37,7 +67,10 @@ function parseArgs(argv) {
 
   const opts = {
     mode,
-    port: 3080,
+    host: String(env?.SPEC2RTL_HOST || '').trim(),
+    port: Number(env?.SPEC2RTL_PORT) || 3080,
+    publicUrl: String(env?.SPEC2RTL_PUBLIC_URL || '').trim(),
+    trustedHosts: parseTrustedHostsList(env?.SPEC2RTL_TRUSTED_HOSTS),
     workspace: process.cwd(),
     noOpen: false,
     noWorkspace: false,
@@ -55,8 +88,14 @@ function parseArgs(argv) {
     if (a === '--') {
       opts.extraArgs.push(...argv.slice(idx + 1));
       break;
+    } else if (a === '--host' && argv[idx + 1]) {
+      opts.host = argv[++idx];
     } else if (a === '--port' && argv[idx + 1]) {
       opts.port = Number(argv[++idx]) || 3080;
+    } else if (a === '--public-url' && argv[idx + 1]) {
+      opts.publicUrl = argv[++idx];
+    } else if (a === '--trusted-host' && argv[idx + 1]) {
+      opts.trustedHosts.push(...parseTrustedHostsList(argv[++idx]));
     } else if (a === '--workspace' && argv[idx + 1]) {
       opts.workspace = path.resolve(argv[++idx]);
     } else if (a === '--no-open') {
@@ -82,6 +121,7 @@ function parseArgs(argv) {
       opts.extraArgs.push(a);
     }
   }
+  opts.trustedHosts = [...new Set(opts.trustedHosts)];
   return opts;
 }
 
@@ -92,7 +132,10 @@ Usage:
   spec2rtl-studio [web|headless|dump|test|setup] [options]
 
 Options:
+  --host <ip|container>      Web bind IP literal (or "container" for eth0 IPv4)
   --port <n>                 Web Cockpit port (default: 3080)
+  --public-url <url>         Advertised HTTP(S) root URL (for Docker/proxy)
+  --trusted-host <host>      Extra Host authority admitted by /api fence
   --workspace <dir>          Hardware workspace directory (default: cwd)
   --no-open                  Do not auto-open browser tab
   --no-workspace             Start in chat-only no-workspace directory
@@ -209,8 +252,15 @@ function main() {
   } else if (opts.mode === 'headless') {
     nodeArgs = ['--use-system-ca', dshBin, 'headless', ...patchArgs, ...opts.extraArgs];
   } else {
-    console.log(`=== Starting Spec2RTL Studio Web UI at http://127.0.0.1:${opts.port} ===`);
+    const bindHost = resolveWebBindHost(opts.host);
+    const displayTarget = opts.publicUrl || `http://${bindHost || '127.0.0.1'}:${opts.port}`;
+    console.log(`=== Starting Spec2RTL Studio Web UI at ${displayTarget} ===`);
     const webFlags = ['--port', String(opts.port)];
+    if (bindHost) webFlags.push('--host', bindHost);
+    if (opts.publicUrl) webFlags.push('--public-url', opts.publicUrl);
+    for (const th of opts.trustedHosts) {
+      webFlags.push('--trusted-host', th);
+    }
     if (opts.noOpen) webFlags.push('--no-open');
     nodeArgs = ['--use-system-ca', dshBin, 'web', ...patchArgs, ...webFlags, ...opts.extraArgs];
   }
@@ -222,4 +272,15 @@ function main() {
   process.exit(res.status ?? 0);
 }
 
-main();
+function isDirectCliInvocation() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(__filename);
+  } catch {
+    return path.resolve(process.argv[1]) === path.resolve(__filename);
+  }
+}
+
+if (isDirectCliInvocation()) {
+  main();
+}

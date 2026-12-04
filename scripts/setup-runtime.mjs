@@ -24,7 +24,7 @@ const __dirname = path.dirname(__filename);
 const PKG_ROOT = path.resolve(__dirname, '..');
 
 const UPSTREAM_REPO = process.env.SPEC2RTL_UPSTREAM_REPO || 'https://github.com/deepseek-ai/deepseek-harness.git';
-const UPSTREAM_COMMIT = process.env.SPEC2RTL_UPSTREAM_COMMIT || '841f76d3c5368a1a1f8ef23b32f29b9d2a2f7443';
+const UPSTREAM_COMMIT = process.env.SPEC2RTL_UPSTREAM_COMMIT || '841f76d3c51966375ebed9b25512ebce4ac02079';
 const PATCH_FILE = path.join(PKG_ROOT, 'patches', 'runtime-ui-no-workspace.patch');
 
 function toUpperDrive(p) {

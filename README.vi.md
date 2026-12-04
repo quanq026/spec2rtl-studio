@@ -138,6 +138,23 @@ npm run setup
 
 *(Trên Windows, cài nhanh bộ công cụ EDA vào WSL bằng: `powershell -ExecutionPolicy Bypass -File .\scripts\setup-eda-wsl.ps1`.)*
 
+### Docker & GitHub Container Registry (`ghcr.io`)
+
+Image Open-EDA dựng sẵn (`Node 24` + `Verilator` + `Icarus Verilog` + `Yosys` + `pytest`, chạy đầy đủ 100% không cần Quartus) được GitHub Actions tự động build, chạy full test trong container và đẩy lên `ghcr.io/quanq026/spec2rtl-studio`:
+
+```bash
+cp .env.example .env
+# Nếu repo/package đang để private:
+# echo "$GHCR_TOKEN" | docker login ghcr.io -u quanq026 --password-stdin
+
+docker compose pull && docker compose up -d
+docker compose logs -f spec2rtl-studio   # lấy link http://127.0.0.1:3080/?token=... để mở trình duyệt
+```
+
+- Chạy toàn bộ bộ test ngay trong container: `docker run --rm ghcr.io/quanq026/spec2rtl-studio:latest test`
+- Chạy headless trên thư mục local: `docker run --rm -v "$(pwd)/work:/workspaces" -e DEEPSEEK_API_KEY ghcr.io/quanq026/spec2rtl-studio:latest headless "Design an 8-bit synchronous FIFO"`
+- Mức RAM dự kiến: `~200–300 MB` lúc nghỉ, `~0.5–1.5 GB` lúc tổng hợp 3-Gate (`mem_limit: 2g` mặc định trong `docker-compose.yml`). Riêng luồng Quartus II 13.0sp1 Cyclone II `.vwf` tùy chọn chạy trực tiếp trên máy host có cài Quartus.
+
 ### 2. Mở Giao Diện Web Cockpit
 
 ```bash

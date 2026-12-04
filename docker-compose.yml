@@ -1,0 +1,31 @@
+services:
+  spec2rtl-studio:
+    image: ghcr.io/quanq026/spec2rtl-studio:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: spec2rtl-studio
+    restart: unless-stopped
+    mem_limit: ${SPEC2RTL_MEM_LIMIT:-2g}
+    ports:
+      - "127.0.0.1:${SPEC2RTL_PORT:-3080}:3080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      SPEC2RTL_HOST: container
+      SPEC2RTL_PORT: "3080"
+      SPEC2RTL_PUBLIC_URL: ${SPEC2RTL_PUBLIC_URL:-http://127.0.0.1:3080/}
+      SPEC2RTL_TRUSTED_HOSTS: ${SPEC2RTL_TRUSTED_HOSTS:-}
+      SPEC2RTL_CODE_MODE: ${SPEC2RTL_CODE_MODE:-on}
+      SPEC2RTL_DECISION_MODEL: ${SPEC2RTL_DECISION_MODEL:-on}
+      SPEC2RTL_DECISION_DRIVER: ${SPEC2RTL_DECISION_DRIVER:-hybrid}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_DECISION_MODEL: ${OPENROUTER_DECISION_MODEL:-liquid/d1.3-ultra}
+      OPENROUTER_DECISION_URL: ${OPENROUTER_DECISION_URL:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    volumes:
+      - ./workspaces:/workspaces
+      - spec2rtl-dsh:/root/.dsh
+
+volumes:
+  spec2rtl-dsh:

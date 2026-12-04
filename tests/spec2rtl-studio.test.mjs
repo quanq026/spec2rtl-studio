@@ -93,6 +93,7 @@ import { retrieveHardwarePatterns, DEFAULT_RAG_PATTERNS } from '../src/rag/rag-c
 import { verifyCaseExternalOracle } from '../scripts/run-benchmark.mjs';
 import { buildKitchenWorkflow, resolveKitchenStationId, PORT_OFFSET_Y } from '../src/core/kitchen-graph.mjs';
 import { registerRtlTools } from '../src/host/tools.mjs';
+import { parseArgs as parseStudioCliArgs, resolveWebBindHost } from '../bin/spec2rtl-studio.mjs';
 
 function makeTmpDir(prefix = 'rtl-studio-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -5913,5 +5914,67 @@ test('36. UI Controls, Decision Model Settings, Secret Masking & Live Connection
     if (prevModEnv === undefined) delete process.env.OPENROUTER_DECISION_MODEL; else process.env.OPENROUTER_DECISION_MODEL = prevModEnv;
     if (prevUrlEnv === undefined) delete process.env.OPENROUTER_DECISION_URL; else process.env.OPENROUTER_DECISION_URL = prevUrlEnv;
     try { fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('37. Container Web Bind Resolution, CLI Flags, and Docker / GHCR Invariants', () => {
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const fakeIfaces = {
+    lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+    eth0: [
+      { address: 'fe80::42:acff:fe11:2', family: 'IPv6', internal: false },
+      { address: '172.17.0.2', family: 'IPv4', internal: false },
+    ],
+  };
+
+  // 37.1 resolveWebBindHost maps container/auto (and container-only 0.0.0.0) to concrete non-wildcard IPv4
+  assert.equal(resolveWebBindHost('', { interfaces: fakeIfaces, isContainer: false }), '');
+  assert.equal(resolveWebBindHost('127.0.0.1', { interfaces: fakeIfaces, isContainer: false }), '127.0.0.1');
+  assert.equal(resolveWebBindHost('container', { interfaces: fakeIfaces, isContainer: true }), '172.17.0.2');
+  assert.equal(resolveWebBindHost('auto', { interfaces: fakeIfaces, isContainer: false }), '172.17.0.2');
+  assert.equal(resolveWebBindHost('0.0.0.0', { interfaces: fakeIfaces, isContainer: true }), '172.17.0.2');
+  assert.equal(resolveWebBindHost('0.0.0.0', { interfaces: fakeIfaces, isContainer: false }), '0.0.0.0');
+  assert.equal(resolveWebBindHost('container', { interfaces: { lo: fakeIfaces.lo }, isContainer: true }), '127.0.0.1');
+
+  // 37.2 CLI parser accepts --host, --port, --public-url, repeatable --trusted-host, and env defaults
+  const parsed = parseStudioCliArgs(
+    ['web', '--no-open', '--host', 'container', '--port', '4080', '--public-url', 'https://rtl.example/', '--trusted-host', 'rtl.example'],
+    { SPEC2RTL_TRUSTED_HOSTS: 'proxy.internal, rtl.example' }
+  );
+  assert.equal(parsed.mode, 'web');
+  assert.equal(parsed.host, 'container');
+  assert.equal(parsed.port, 4080);
+  assert.equal(parsed.publicUrl, 'https://rtl.example/');
+  assert.deepEqual(parsed.trustedHosts, ['proxy.internal', 'rtl.example']);
+  assert.equal(parsed.noOpen, true);
+
+  // 37.3 Docker & Compose artifacts exist with Open-EDA toolchain, pinned upstream SHA, and GHCR image target
+  const dockerfile = fs.readFileSync(path.join(pkgRoot, 'Dockerfile'), 'utf8');
+  assert.match(dockerfile, /FROM node:24-bookworm AS runtime-builder/);
+  assert.match(dockerfile, /FROM node:24-bookworm-slim AS runtime/);
+  assert.match(dockerfile, /841f76d3c51966375ebed9b25512ebce4ac02079/);
+  assert.match(dockerfile, /verilator/);
+  assert.match(dockerfile, /iverilog/);
+  assert.match(dockerfile, /yosys/);
+  assert.match(dockerfile, /python3-pytest/);
+  assert.match(dockerfile, /SPEC2RTL_HOST=container/);
+  assert.match(dockerfile, /DSH_TELEMETRY_DISABLED=1/);
+
+  const compose = fs.readFileSync(path.join(pkgRoot, 'docker-compose.yml'), 'utf8');
+  assert.match(compose, /image:\s*ghcr\.io\/quanq026\/spec2rtl-studio:latest/);
+  assert.match(compose, /127\.0\.0\.1:\$\{SPEC2RTL_PORT:-3080\}:3080/);
+  assert.match(compose, /host\.docker\.internal:host-gateway/);
+  assert.match(compose, /\/root\/\.dsh/);
+
+  assert.equal(fs.existsSync(path.join(pkgRoot, '.dockerignore')), true);
+  assert.equal(fs.existsSync(path.join(pkgRoot, '.env.example')), true);
+
+  const ghWorkflowPath = path.join(pkgRoot, '.github', 'workflows', 'docker.yml');
+  if (fs.existsSync(path.join(pkgRoot, '.github'))) {
+    const wf = fs.readFileSync(ghWorkflowPath, 'utf8');
+    assert.match(wf, /packages:\s*write/);
+    assert.match(wf, /ghcr\.io/);
+    assert.match(wf, /spec2rtl-studio:ci test/);
+    assert.match(wf, /\/api\/rtl-studio\/config/);
   }
 });

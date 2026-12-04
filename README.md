@@ -138,6 +138,23 @@ npm run setup
 
 *(Windows users needing WSL EDA tools can install them in one step with `powershell -ExecutionPolicy Bypass -File .\scripts\setup-eda-wsl.ps1`.)*
 
+### Docker & GitHub Container Registry (`ghcr.io`)
+
+Prebuilt Open-EDA images (`Node 24` + `Verilator` + `Icarus Verilog` + `Yosys` + `pytest`, no Quartus required) are built, tested, and published via GitHub Actions to `ghcr.io/quanq026/spec2rtl-studio`:
+
+```bash
+cp .env.example .env
+# Optional: login for private GHCR package
+# echo "$GHCR_TOKEN" | docker login ghcr.io -u quanq026 --password-stdin
+
+docker compose pull && docker compose up -d
+docker compose logs -f spec2rtl-studio   # copy the printed http://127.0.0.1:3080/?token=... URL
+```
+
+- Run the full in-container test suite: `docker run --rm ghcr.io/quanq026/spec2rtl-studio:latest test`
+- Run headless synthesis on a mounted folder: `docker run --rm -v "$(pwd)/work:/workspaces" -e DEEPSEEK_API_KEY ghcr.io/quanq026/spec2rtl-studio:latest headless "Design an 8-bit synchronous FIFO"`
+- Expected RAM: `~200–300 MB` idle, `~0.5–1.5 GB` during 3-Gate EDA verification (`mem_limit: 2g` default in `docker-compose.yml`). For optional Altera Quartus II 13.0sp1 Cyclone II `.vwf` signoff, run natively on a host with Quartus installed.
+
 ### 2. Launch Web Cockpit
 
 ```bash

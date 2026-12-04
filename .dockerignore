@@ -1,0 +1,40 @@
+# Git & GitHub CI metadata
+.git
+.github
+.gitignore
+.gitattributes
+.editorconfig
+
+# Local runtime & dependencies
+.runtime
+node_modules
+
+# Workspace & EDA scratch
+.spec2rtl
+.ext_oracle
+workspaces
+*.vcd
+*.vvp
+*.fst
+*.log
+*.tmp
+*.bak
+
+# Local secrets & IDE files
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+.credentials.yaml
+.DS_Store
+Thumbs.db
+.vscode
+.idea
+
+# Python caches & heavy non-runtime docs/media
+__pycache__
+*.pyc
+.pytest_cache
+*.pptx
+docs/data
