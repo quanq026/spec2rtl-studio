@@ -115,10 +115,16 @@ jobs:
             exit 1
           fi
 
+          UNAUTH_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3080/api/rtl-studio/config)
+          if [ "$UNAUTH_CODE" != "401" ]; then
+            echo "Expected HTTP 401 without session cookie on /api/rtl-studio/config, got ${UNAUTH_CODE}"
+            exit 1
+          fi
+
           curl -fsS -L -c /tmp/dsh-cookies.txt "$WEB_URL" >/dev/null
           CONFIG_JSON=$(curl -fsS -b /tmp/dsh-cookies.txt http://127.0.0.1:3080/api/rtl-studio/config)
           echo "$CONFIG_JSON" | grep -q '"ok":true'
-          echo "Live Web UI smoke test OK"
+          echo "Live Web UI smoke test OK (unauthenticated=401, authenticated=200)"
 
       - name: Log in to GitHub Container Registry (GHCR)
         if: github.event_name != 'pull_request'

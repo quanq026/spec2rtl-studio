@@ -5741,8 +5741,10 @@ test('36. UI Controls, Decision Model Settings, Secret Masking & Live Connection
     const credentialsFilePath = path.join(wsDir, '.credentials.yaml');
     fs.writeFileSync(credentialsFilePath, 'OTHER_TOKEN: keep-me\n', 'utf8');
 
-    const mockFetch = async (_url, init) => {
+    const seenFetchCalls = [];
+    const mockFetch = async (url, init) => {
       const auth = String(init?.headers?.Authorization || '');
+      seenFetchCalls.push({ url: String(url), auth });
       if (auth === 'Bearer sk-or-v1-secret9876543210') {
         return { ok: true, status: 200, json: async () => ({ data: { label: 'valid' } }) };
       }
@@ -5831,6 +5833,38 @@ test('36. UI Controls, Decision Model Settings, Secret Masking & Live Connection
     assert.equal(tBad.body.connection.connected, false);
     assert.equal(tBad.body.connection.status, 'invalid_key');
     assert.equal(tBad.body.featureFlags.decisionConfig.connection.connected, true, 'Draft test must not clobber saved connected state');
+
+    // Security invariants: all 5 /api/rtl-studio/* routes require owner auth, block non-HTTP(S) URLs, and never leak stored key cross-origin
+    for (const ep of ['/api/rtl-studio/snapshot', '/api/rtl-studio/file', '/api/rtl-studio/config', '/api/rtl-studio/decision-test', '/api/rtl-studio/stream']) {
+      assert.equal(routes.get(ep)?.auth, 'required', `${ep} must require authenticated session`);
+    }
+    let guestStatus = 0;
+    await routes.get('/api/rtl-studio/config').handler(
+      { method: 'GET', url: '/api/rtl-studio/config', async *[Symbol.asyncIterator]() {} },
+      { writeHead(code) { guestStatus = code; }, end() {} },
+      { principal: { kind: 'guest' } }
+    );
+    assert.equal(guestStatus, 403, 'Non-owner peer must receive HTTP 403');
+
+    const badScheme = await invokeJson('/api/rtl-studio/decision-test', 'POST', {
+      driver: 'hybrid',
+      apiUrl: 'file:///etc/passwd',
+    });
+    assert.equal(badScheme.status, 400, 'Non-http(s) apiUrl must be rejected with HTTP 400');
+
+    const beforeCrossOrigin = seenFetchCalls.length;
+    const crossOriginTest = await invokeJson('/api/rtl-studio/decision-test', 'POST', {
+      driver: 'hybrid',
+      apiUrl: 'https://evil.example/v1/decisions',
+    });
+    assert.equal(crossOriginTest.status, 200);
+    assert.equal(crossOriginTest.body.connection.connected, false);
+    const crossCalls = seenFetchCalls.slice(beforeCrossOrigin);
+    assert.equal(
+      crossCalls.some((c) => c.auth.includes('secret9876543210')),
+      false,
+      'Stored API key must NEVER be sent to a different endpoint origin'
+    );
 
     // Fresh host startup reloads persisted settings & credentials cleanly
     delete process.env.SPEC2RTL_CODE_MODE;

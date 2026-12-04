@@ -153,6 +153,29 @@ function detectDecisionProviderPreset(driver, apiUrl) {
   return 'custom';
 }
 
+function parseHttpEndpointOrigin(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;
+    if (!u.hostname) return null;
+    return `${u.protocol}//${u.host.toLowerCase()}`;
+  } catch {
+    return null;
+  }
+}
+
+function ensureOwnerPeer(res, peer) {
+  if (peer !== undefined && peer?.principal?.kind !== 'owner') {
+    res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: false, error: 'Forbidden: owner session required.' }));
+    return false;
+  }
+  return true;
+}
+
 const ROLE_SET = new Set(KNOWN_ROLES);
 const CONTEXT_SOURCE = { kind: 'rtl-studio' };
 const KITCHEN_ACTIVITY_FILE = 'kitchen_activity.json';
@@ -1432,8 +1455,9 @@ export function apply(ctx, config = {}) {
       server.register({
         kind: 'exact',
         path: '/api/rtl-studio/snapshot',
-        auth: 'anonymous',
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
           try {
             const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
             const targetCwd = resolveSnapshotWorkspace(urlObj.searchParams.get('cwd'));
@@ -1458,8 +1482,9 @@ export function apply(ctx, config = {}) {
       server.register({
         kind: 'exact',
         path: '/api/rtl-studio/file',
-        auth: 'anonymous',
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
           try {
             const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
             const explicitCwd = urlObj.searchParams.get('cwd');
@@ -1486,8 +1511,9 @@ export function apply(ctx, config = {}) {
       server.register({
         kind: 'exact',
         path: '/api/rtl-studio/config',
-        auth: 'anonymous',
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
           try {
             if (req.method === 'GET') {
               res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -1511,6 +1537,17 @@ export function apply(ctx, config = {}) {
               chunks.push(chunk);
             }
             const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+            const prevOrigin = parseHttpEndpointOrigin(router.driverInfo().apiUrl);
+            let nextOrigin = prevOrigin;
+            if (typeof body.decisionApiUrl === 'string' && body.decisionApiUrl.trim()) {
+              const parsedOrigin = parseHttpEndpointOrigin(body.decisionApiUrl);
+              if (!parsedOrigin) {
+                res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+                res.end(JSON.stringify({ ok: false, error: 'decisionApiUrl must be a valid http(s) URL without embedded credentials.' }));
+                return;
+              }
+              nextOrigin = parsedOrigin;
+            }
             let decisionProviderChanged = false;
             if (body.codeMode !== undefined) {
               codeModeEnabled = parseToggleFlag(body.codeMode, codeModeEnabled);
@@ -1540,13 +1577,15 @@ export function apply(ctx, config = {}) {
               process.env.OPENROUTER_DECISION_URL = nextApiUrl;
               decisionProviderChanged = true;
             }
-            if (body.clearDecisionApiKey === true) {
+            const originChanged = Boolean(nextOrigin && prevOrigin && nextOrigin !== prevOrigin);
+            const hasFreshKey = typeof body.decisionApiKey === 'string' && body.decisionApiKey.trim().length > 0;
+            if (body.clearDecisionApiKey === true || (originChanged && !hasFreshKey)) {
               storedDecisionApiKey = '';
               router.configure({ clearApiKey: true });
               if (!config.credentialsFilePath) delete process.env.OPENROUTER_API_KEY;
               if (persistSettings) writeStoredDecisionApiKey(credentialsFilePath, '');
               decisionProviderChanged = true;
-            } else if (typeof body.decisionApiKey === 'string' && body.decisionApiKey.trim()) {
+            } else if (hasFreshKey) {
               storedDecisionApiKey = body.decisionApiKey.trim();
               router.configure({ apiKey: storedDecisionApiKey });
               if (!config.credentialsFilePath) process.env.OPENROUTER_API_KEY = storedDecisionApiKey;
@@ -1579,8 +1618,9 @@ export function apply(ctx, config = {}) {
       server.register({
         kind: 'exact',
         path: '/api/rtl-studio/decision-test',
-        auth: 'anonymous',
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
           try {
             if (req.method !== 'POST') {
               res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1602,9 +1642,17 @@ export function apply(ctx, config = {}) {
             const info = router.driverInfo();
             const probeDriver = typeof body.driver === 'string' && body.driver.trim() ? body.driver.trim().toLowerCase() : info.requestedDriver;
             const probeApiUrl = typeof body.apiUrl === 'string' && body.apiUrl.trim() ? body.apiUrl.trim() : info.apiUrl;
+            const probeOrigin = parseHttpEndpointOrigin(probeApiUrl);
+            if (probeDriver !== 'calibrated-local' && probeDriver !== 'none' && !probeOrigin) {
+              res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+              res.end(JSON.stringify({ ok: false, error: 'apiUrl must be a valid http(s) URL without embedded credentials.' }));
+              return;
+            }
+            const savedOrigin = parseHttpEndpointOrigin(info.apiUrl);
+            const sameOrigin = Boolean(probeOrigin && savedOrigin && probeOrigin === savedOrigin);
             const probeModel = typeof body.modelId === 'string' && body.modelId.trim() ? body.modelId.trim() : info.model;
             const hasDraftKey = typeof body.apiKey === 'string' && body.apiKey.trim().length > 0;
-            const probeApiKey = hasDraftKey ? body.apiKey.trim() : (body.clearApiKey === true ? '' : currentDecisionApiKey());
+            const probeApiKey = hasDraftKey ? body.apiKey.trim() : (body.clearApiKey === true || !sameOrigin ? '' : currentDecisionApiKey());
             const isActiveConfig =
               !hasDraftKey &&
               body.clearApiKey !== true &&
@@ -1630,8 +1678,9 @@ export function apply(ctx, config = {}) {
       server.register({
         kind: 'exact',
         path: '/api/rtl-studio/stream',
-        auth: 'anonymous',
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
           const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
           const explicitCwd = urlObj.searchParams.get('cwd');
           let currentCwd = resolveSnapshotWorkspace(explicitCwd);

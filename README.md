@@ -7,7 +7,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-111111.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-111111.svg)](https://nodejs.org)
-[![Tests](https://img.shields.io/badge/Tests-35%2F35%20Passing-1a4be0.svg)](#verification--tests)
+[![Tests](https://img.shields.io/badge/Tests-37%2F37%20Passing-1a4be0.svg)](#verification--tests)
+[![GHCR](https://img.shields.io/badge/Docker-GHCR-1a4be0.svg)](https://github.com/quanq026/spec2rtl-studio/pkgs/container/spec2rtl-studio)
 [![EDA](https://img.shields.io/badge/EDA-Verilator%20%7C%20Icarus%20%7C%20Yosys%20%7C%20Quartus-111111.svg)](docs/ARCHITECTURE.md)
 
 **English** | [Tiếng Việt](README.vi.md)
@@ -144,9 +145,6 @@ Prebuilt Open-EDA images (`Node 24` + `Verilator` + `Icarus Verilog` + `Yosys` +
 
 ```bash
 cp .env.example .env
-# Optional: login for private GHCR package
-# echo "$GHCR_TOKEN" | docker login ghcr.io -u quanq026 --password-stdin
-
 docker compose pull && docker compose up -d
 docker compose logs -f spec2rtl-studio   # copy the printed http://127.0.0.1:3080/?token=... URL
 ```
@@ -189,7 +187,10 @@ node scripts/run-benchmark.mjs --cases t1_nand_johnson,t2_sync_fifo --code-mode 
 
 | CLI Flag | PowerShell Flag | Environment Variable | Values / Default |
 |---|---|---|---|
-| `--port <n>` | `-Port <n>` | — | `3080` |
+| `--host <ip\|container>` | — | `SPEC2RTL_HOST` | `127.0.0.1` (`container` inside Docker) |
+| `--port <n>` | `-Port <n>` | `SPEC2RTL_PORT` | `3080` |
+| `--public-url <url>` | — | `SPEC2RTL_PUBLIC_URL` | Advertised HTTP(S) root URL |
+| `--trusted-host <host>` | — | `SPEC2RTL_TRUSTED_HOSTS` | Extra Host authorities for proxy |
 | `--workspace <dir>` | `-Workspace <dir>` | `SPEC2RTL_WATCH_CWD` | current working directory |
 | `--no-open` | `-NoOpen` | — | Suppress auto-opening browser |
 | `--no-workspace` | `-NoWorkspace` | — | Chat-only mode (no file/EDA mutation) |
@@ -211,7 +212,7 @@ Run the full automated verification suite (state machine, DAG validator, VCD for
 npm test
 ```
 
-Expected output: **`35/35 tests passing` (`0` failures)**.
+Expected output: **`37/37 tests passing` (`0` failures)**.
 
 ---
 
@@ -219,6 +220,8 @@ Expected output: **`35/35 tests passing` (`0` failures)**.
 
 ```text
 spec2rtl-studio/
+├── Dockerfile                       # Multi-stage Open-EDA container image (Node 24 + Verilator/Icarus/Yosys)
+├── docker-compose.yml               # Local / VPS deployment using ghcr.io/quanq026/spec2rtl-studio:latest
 ├── bin/
 │   └── spec2rtl-studio.mjs          # Cross-platform CLI launcher
 ├── config/
@@ -228,15 +231,17 @@ spec2rtl-studio/
 ├── src/
 │   ├── core/                        # State machine, Decision Control Plane, cost tracker, VCD, Quartus, blueprint graph
 │   ├── host/                        # Cordis host plugin, 11 EDA/RAG tools, PTC Code Mode, runtime & model resolvers
-│   ├── client/                      # Live 5-Zone 20-Block Schematic Cockpit UI
+│   ├── client/                      # Live 5-Zone 20-Block Schematic Cockpit UI (Light & Dark Mode)
 │   └── rag/                         # Synthesizable SystemVerilog & Quartus idiom corpus
 ├── skills/                          # 7 domain skills (spec, SV-2017, Python oracle, verification, debug, PPA/Yosys, Quartus Cyclone II)
 ├── benchmarks/                      # Reproducible hardware specs & A/B evaluation harnesses
 ├── docs/                            # Architecture, Benchmarks, Control Plane docs, assets & raw JSON data
 ├── patches/                         # Minimal upstream UI no-workspace patch
 ├── scripts/                         # Runtime setup, benchmark runner, PowerShell & WSL EDA helpers
-├── tests/                           # 33-test automated verification suite
-└── .github/workflows/ci.yml         # Automated Node 24 syntax, manifest & core smoke CI
+├── tests/                           # 37-test automated verification suite
+└── .github/workflows/
+    ├── ci.yml                       # Automated Node 24 syntax, manifest & core smoke CI
+    └── docker.yml                   # Automated Open-EDA Docker build, 37-test container gate & GHCR publish
 ```
 
 ---

@@ -7,7 +7,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-111111.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-111111.svg)](https://nodejs.org)
-[![Tests](https://img.shields.io/badge/Tests-35%2F35%20Passing-1a4be0.svg)](#kiểm-thử--xác-minh)
+[![Tests](https://img.shields.io/badge/Tests-37%2F37%20Passing-1a4be0.svg)](#kiểm-thử--xác-minh)
+[![GHCR](https://img.shields.io/badge/Docker-GHCR-1a4be0.svg)](https://github.com/quanq026/spec2rtl-studio/pkgs/container/spec2rtl-studio)
 [![EDA](https://img.shields.io/badge/EDA-Verilator%20%7C%20Icarus%20%7C%20Yosys%20%7C%20Quartus-111111.svg)](docs/ARCHITECTURE.md)
 
 [English](README.md) | **Tiếng Việt**
@@ -144,9 +145,6 @@ Image Open-EDA dựng sẵn (`Node 24` + `Verilator` + `Icarus Verilog` + `Yosys
 
 ```bash
 cp .env.example .env
-# Nếu repo/package đang để private:
-# echo "$GHCR_TOKEN" | docker login ghcr.io -u quanq026 --password-stdin
-
 docker compose pull && docker compose up -d
 docker compose logs -f spec2rtl-studio   # lấy link http://127.0.0.1:3080/?token=... để mở trình duyệt
 ```
@@ -173,7 +171,7 @@ Truy cập `http://127.0.0.1:3080` để làm việc với giao diện Chat + Co
 ### 3. Kiểm Thử & Xác Minh
 
 ```bash
-# Chạy toàn bộ bộ test tự động (35 test cases)
+# Chạy toàn bộ bộ test tự động (37 test cases)
 npm test
 
 # Kiểm tra cấu hình runtime & danh sách model đã mở rộng
