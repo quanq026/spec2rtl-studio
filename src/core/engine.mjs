@@ -103,6 +103,8 @@ export const EDA_TOOLS = new Set([
   'quartus_compile',
   'rtl_verify_all',
   'yosys_equiv',
+  'rtl_formal_check',
+  'rtl_rank_candidates',
   'rtl_compare_cycles',
   'vcd_inspect',
 ]);
@@ -226,6 +228,8 @@ export function createInitialState(cwd, options = {}) {
     top_module: options.topModule || null,
     active_subfunction: null,
     contract_locked: false,
+    co_gen_active: false,
+    auto_rollback: options.autoRollback !== false,
     artifacts: {
       ingested_ready: false,
       summaries_ready: false,
@@ -496,6 +500,8 @@ export function createSubfunctionEntry(name, meta = {}) {
     pseudocode_path: null,
     pseudocode_drafted: false,
     pseudocode_verified: false,
+    pseudocode_bypass: typeof meta.pseudocode_bypass === 'boolean' ? meta.pseudocode_bypass : null,
+    pseudocode_bypassed: false,
     python_path: null,
     python_verified: false,
     vectors_path: null,
@@ -508,13 +514,69 @@ export function createSubfunctionEntry(name, meta = {}) {
     sv_verified: false,
     synth_clean: false,
     quartus_verified: false,
+    formal_verified: false,
+    formal_depth: null,
+    equiv_verified: false,
+    cex_microtests_count: 0,
+    best_checkpoint: null,
+    rollback_count: 0,
+    last_coi_slice: null,
     latch_count: null,
     dff_count: null,
     cells_total: null,
+    logic_depth: null,
     coding_attempts: 0,
     local_retries: 0,
     failure_history: [],
   };
+}
+
+/**
+ * Adaptive Pseudocode Fast-Path: pure 0-cycle combinational modules (or explicit `pseudocode_bypass: true`)
+ * skip intermediate .md pseudocode and proceed directly to Python Golden + RTL.
+ * Sequential modules (fsm_control, memory_fifo, pipeline_datapath) continue requiring verified pseudocode.
+ */
+export function shouldBypassPseudocode(sf, dictEntry = null) {
+  if (!sf) return false;
+  if (sf.pseudocode_bypass === true || dictEntry?.pseudocode_bypass === true) return true;
+  if (sf.pseudocode_bypass === false || dictEntry?.pseudocode_bypass === false) return false;
+  return sf.arch_profile === 'comb_logic';
+}
+
+function computeModuleCheckpointScore(sf) {
+  if (!sf) return 0;
+  const lintPts = sf.lint_clean ? 20 : 0;
+  const synthPts = (sf.synth_clean || sf.quartus_verified) && Number(sf.latch_count ?? 0) === 0 ? 30 : 0;
+  const simPts = sf.sv_verified || sf.quartus_verified ? 50 : 0;
+  return lintPts + synthPts + simPts;
+}
+
+function snapshotBestCheckpointIfImproved(cwd, targetSf) {
+  if (!cwd || !targetSf?.sv_path) return false;
+  const absSv = path.resolve(cwd, targetSf.sv_path);
+  if (!fs.existsSync(absSv)) return false;
+  const score = computeModuleCheckpointScore(targetSf);
+  const prevScore = Number(targetSf.best_checkpoint?.score ?? 0);
+  if (score < 20 || score < prevScore) return false;
+  const cpRel = `${STATE_DIR}/checkpoints/${targetSf.name}.best.sv`;
+  const cpAbs = path.join(cwd, cpRel);
+  try {
+    atomicWriteFileSync(cpAbs, fs.readFileSync(absSv, 'utf8'));
+    targetSf.best_checkpoint = {
+      path: cpRel,
+      sv_path: targetSf.sv_path,
+      score,
+      lint_clean: Boolean(targetSf.lint_clean),
+      synth_clean: Boolean(targetSf.synth_clean),
+      sv_verified: Boolean(targetSf.sv_verified),
+      latch_count: targetSf.latch_count ?? 0,
+      cells_total: targetSf.cells_total ?? null,
+      ts: new Date().toISOString(),
+    };
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -707,7 +769,10 @@ export function invalidateDownstreamDependents(state, modifiedName) {
       curr.lint_clean = false;
       curr.synth_clean = false;
       curr.quartus_verified = false;
+      curr.formal_verified = false;
+      curr.formal_depth = null;
       curr.latch_count = null;
+      curr.logic_depth = null;
       invalidated.push(currName);
       for (const nextCaller of reverseAdj.get(currName) || []) {
         if (!visited.has(nextCaller)) queue.push(nextCaller);
@@ -917,7 +982,15 @@ export function validatePlanFile(absPath) {
       const complexity = item && typeof item === 'object' && typeof item.complexity === 'string'
         ? item.complexity.trim().toLowerCase()
         : 'simple';
-      entries.push({ name: trimmed, calls, complexity });
+      const pseudocodeBypass = item && typeof item === 'object' && typeof item.pseudocode_bypass === 'boolean'
+        ? item.pseudocode_bypass
+        : null;
+      entries.push({
+        name: trimmed,
+        calls,
+        complexity,
+        ...(pseudocodeBypass !== null ? { pseudocode_bypass: pseudocodeBypass } : {}),
+      });
     }
 
     // 1. Validate every dependency exists in the plan (blocks typos like `MissingMod`)
@@ -1270,7 +1343,14 @@ export function verifySpecContractOrPseudocode(cwd, mode = 'contract', subfuncti
       }
       const errors = [];
       const paths = [];
+      const curState = loadState(cwd);
       for (const name of targetNames) {
+        const mdAbs = path.join(dir, 'pseudocode', `${name}.md`);
+        const sfEntry = (curState.subfunctions || []).find((s) => s.name === name);
+        if (!fs.existsSync(mdAbs) && sfEntry?.pseudocode_bypassed === true) {
+          paths.push('(bypassed)');
+          continue;
+        }
         const r = verifySinglePseudocode(dir, dictRes, name);
         if (!r.ok) errors.push(r.error);
         else paths.push(r.path);
@@ -1762,6 +1842,8 @@ export function classifyToolOrShellKinds(toolName, toolInput = {}) {
   if (toolName === 'quartus_compile') return ['rtl_synth', 'quartus_compile'];
   if (toolName === 'rtl_verify_all') return ['rtl_lint', 'rtl_sim', 'rtl_synth', ...(toolInput?.run_quartus ? ['quartus_compile'] : [])];
   if (toolName === 'yosys_equiv') return ['rtl_equiv'];
+  if (toolName === 'rtl_formal_check') return ['rtl_formal'];
+  if (toolName === 'rtl_rank_candidates') return ['rtl_rank'];
   return classifyCommandKinds(String(toolInput?.command || ''));
 }
 
@@ -1901,7 +1983,7 @@ export function formatWorkflowBanner(state, lessons = []) {
     lines.push(
       `Stage 2 (Wave-Parallel Progressive Coding) - Active: "${active.name}" (Wave ${active.wave ?? 0})`,
       readyNames.length > 1 ? `  Parallel-Ready Wave Targets: ${readyNames.join(', ')}` : '',
-      `  1. Pseudocode + spec_verify: ${active.pseudocode_verified ? 'VERIFIED' : active.pseudocode_drafted ? 'DRAFTED (needs spec_verify)' : 'PENDING'}`,
+      `  1. Pseudocode + spec_verify: ${active.pseudocode_bypassed && active.pseudocode_verified ? 'BYPASSED (comb_logic fast-path)' : active.pseudocode_verified ? 'VERIFIED' : active.pseudocode_drafted ? 'DRAFTED (needs spec_verify)' : 'PENDING'}`,
       `  2. Python Golden + Vectors (${active.vectors_count || 0}): ${active.python_verified ? 'VERIFIED' : 'PENDING'}`,
       `  3. SV 3-Gate [Lint=${active.lint_clean ? 'OK' : '-'} | Sim=${active.sv_verified ? 'OK' : '-'} | Synth(0-Latch)=${active.synth_clean ? 'OK' : '-'}]`
     );
@@ -2037,10 +2119,26 @@ export function evaluatePreToolGateSync(cwd, payload = {}) {
     }
   }
 
+  if (toolName === 'workflow') {
+    if (!state.artifacts.plan_ready || !state.artifacts.dictionary_verified) {
+      const reason = 'Blocked by Stage 1 Contract Gate: Complete .spec2rtl/plan.json, .spec2rtl/info_dictionary.json, and pass spec_verify(target="contract") before launching a DSH workflow run.';
+      appendTrace(cwd, 'PreToolUse_Deny', { toolName, reason });
+      return { decision: 'deny', reason };
+    }
+    return { decision: 'allow' };
+  }
+
   if (toolName === 'subagent') {
     const preset = String(toolInput.agent_preset || toolInput.agentPreset || '').trim();
-    if ((preset === 'rtl-workhorse' || preset === 'coder-workhorse') && state.subfunctions.length > 0 && !state.subfunctions.some((s) => s.python_verified)) {
-      const reason = 'Blocked by Stage 2 Order Gate: Wait for "python-golden-coder" to verify golden vectors (python_verified=true) BEFORE spawning "rtl-workhorse". End your turn now so DSH wakes you on completion.';
+    const isCoGen = Boolean(toolInput.co_gen);
+    if (isCoGen && (preset === 'rtl-workhorse' || preset === 'coder-workhorse' || preset === 'python-golden-coder')) {
+      if (!state.co_gen_active) {
+        state.co_gen_active = true;
+        saveState(cwd, state);
+      }
+    }
+    if ((preset === 'rtl-workhorse' || preset === 'coder-workhorse') && !isCoGen && !state.co_gen_active && state.subfunctions.length > 0 && !state.subfunctions.some((s) => s.python_verified)) {
+      const reason = 'Blocked by Stage 2 Order Gate: Wait for "python-golden-coder" to verify golden vectors (python_verified=true) BEFORE spawning "rtl-workhorse" (or opt in to parallel Co-Gen with co_gen=true). End your turn now so DSH wakes you on completion.';
       appendTrace(cwd, 'PreToolUse_Deny', { toolName, preset, reason });
       return { decision: 'deny', reason };
     }
@@ -2134,7 +2232,7 @@ export function evaluatePreToolGateSync(cwd, payload = {}) {
       }
 
       if ((role === 'rtl_code' || role === 'rtl_tb' || role === 'cpp_impl' || role === 'cpp_hls') && sf) {
-        if (!sf.python_verified) {
+        if (!sf.python_verified && !state.co_gen_active) {
           const reason = `Blocked by Progressive Coding Gate (2.2 -> 2.3): Pass Python golden tests AND generate .spec2rtl/golden/${sf.name}_vectors.json before writing "${relPath}".`;
           appendTrace(cwd, 'PreToolUse_Deny', { toolName, relPath, reason });
           return { decision: 'deny', reason };
@@ -2280,6 +2378,21 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
       const isError = payload?.is_error === true;
       const contexts = [];
 
+      if (toolName === 'subagent' && !isError && Boolean(toolInput?.co_gen)) {
+        state.co_gen_active = true;
+      }
+
+      if (toolName === 'yosys_equiv' && structured) {
+        const eqTop = String(toolInput.gate_top || toolInput.gold_top || '').trim();
+        const eqSf = eqTop
+          ? state.subfunctions.find((s) => s.name === eqTop || s.name.toLowerCase() === eqTop.toLowerCase())
+          : getActiveSubfunction(state);
+        if (!isError && structured.ok) {
+          if (eqSf) eqSf.equiv_verified = true;
+          contexts.push(`Formal Equivalence PASS (Yosys equiv_induct) for "${eqSf?.name || eqTop || 'module'}".`);
+        }
+      }
+
       // Explicit EDA verify / ingest tool handling
       if (toolName === 'spec_ingest' && !isError && structured?.ok) {
         state.artifacts.ingested_ready = true;
@@ -2299,6 +2412,8 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
           for (const name of names) {
             const sf = state.subfunctions.find((s) => s.name === name);
             if (sf) {
+              const mdExists = fs.existsSync(path.join(cwd, STATE_DIR, 'pseudocode', `${sf.name}.md`));
+              if (mdExists) sf.pseudocode_bypassed = false;
               sf.pseudocode_verified = true;
               verified.push(sf.name);
             }
@@ -2323,6 +2438,8 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
             state.metrics.stage_transitions += 1;
           }
           const dictCheck = validateHardwareDictionaryFile(path.join(cwd, STATE_DIR, DICT_FILE));
+          const bypassedMods = [];
+          const dictEntryByName = new Map();
           if (dictCheck.ok && dictCheck.entries.length > 0) {
             const d1Results =
               typeof router.decideSubfunctionProfilesBatch === 'function'
@@ -2330,6 +2447,7 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                 : await Promise.all(dictCheck.entries.map((entry) => router.decideSubfunctionProfile(entry)));
             for (let i = 0; i < dictCheck.entries.length; i++) {
               const entry = dictCheck.entries[i];
+              dictEntryByName.set(entry.name, entry);
               const d1 = d1Results[i];
               if (!d1) continue;
               appendJsonl(cwd, DECISIONS_FILE, d1);
@@ -2340,10 +2458,18 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                 sf.recommended_tier = d1.recommendedTier;
               }
             }
-            // Silent Control Plane: D1 profile is persisted in state + decisions.jsonl for host compute tiering without bloating LLM prompts
-            contexts.push('Stage 1 Hardware Contract VERIFIED & LOCKED. Transitioned to Stage 2 (Progressive Coding).');
-          } else {
-            contexts.push('Stage 1 Hardware Contract VERIFIED & LOCKED. Transitioned to Stage 2 (Progressive Coding).');
+          }
+          for (const sf of state.subfunctions) {
+            const dEntry = dictEntryByName.get(sf.name) || null;
+            if (!sf.pseudocode_drafted && shouldBypassPseudocode(sf, dEntry)) {
+              sf.pseudocode_bypassed = true;
+              sf.pseudocode_verified = true;
+              bypassedMods.push(sf.name);
+            }
+          }
+          contexts.push('Stage 1 Hardware Contract VERIFIED & LOCKED. Transitioned to Stage 2 (Progressive Coding).');
+          if (bypassedMods.length > 0) {
+            contexts.push(`[Adaptive Fast-Path: bypassed .md pseudocode for 0-cycle combinational module(s): ${bypassedMods.join(', ')}. Proceed directly to Python Golden + RTL.]`);
           }
           if (agentRole === 'spec-architect') {
             contexts.push('Stage 1 Contract LOCKED! Role "spec-architect" is DONE — return your concise summary to the orchestrator immediately (do NOT write pseudocode, Python, or RTL).');
@@ -2373,6 +2499,79 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
         };
       }
 
+      if (toolName === 'rtl_formal_check' && structured) {
+        const formalTop = String(toolInput.top || structured.top || '').trim();
+        const formalSf = formalTop
+          ? state.subfunctions.find((s) => s.name === formalTop || s.name.toLowerCase() === formalTop.toLowerCase())
+          : getActiveSubfunction(state);
+        const depth = Number(structured.depth ?? toolInput.depth ?? 10);
+        if (!isError && structured.ok) {
+          if (formalSf) {
+            formalSf.formal_verified = true;
+            formalSf.formal_depth = depth;
+          }
+          contexts.push(`Formal BMC PASS (Yosys EzSAT, depth=${depth}) for "${formalSf?.name || formalTop || 'module'}".`);
+        } else {
+          if (formalSf) {
+            formalSf.formal_verified = false;
+            formalSf.formal_depth = depth;
+            if (Number(structured.cex_vectors_count || 0) > 0) {
+              formalSf.cex_microtests_count = Number(structured.cex_vectors_count);
+            }
+          }
+          state.reflection.last_error_summary = buildErrorExcerpt(toolResponse);
+          if (structured.cex_vcd) {
+            state.latest_vcd = {
+              vcd_path: structured.cex_vcd,
+              failureDetected: true,
+              failCycle: structured.cex_fail_cycle ?? null,
+              reason: 'Formal BMC counterexample',
+              markdown: structured.cex_markdown || '',
+              ts: new Date().toISOString(),
+            };
+          }
+          contexts.push(
+            `Formal BMC ${structured.timed_out ? 'TIMEOUT' : 'COUNTEREXAMPLE'} on "${formalSf?.name || formalTop || 'module'}" (depth=${depth}). ${
+              structured.cex_vectors_path
+                ? `Exported ${structured.cex_vectors_count || 0} concrete CEX stimulus vector(s) to ${structured.cex_vectors_path}. `
+                : ''
+            }${
+              structured.cex_vcd ? `Inspect counterexample ${structured.cex_vcd} and repair the failing RTL invariant.` : 'Refine assertions/assumptions or repair RTL.'
+            }`
+          );
+        }
+      }
+
+      if (toolName === 'rtl_rank_candidates' && structured) {
+        const rankTop = String(toolInput.top || structured.top || '').trim();
+        const rankSf = rankTop
+          ? state.subfunctions.find((s) => s.name === rankTop || s.name.toLowerCase() === rankTop.toLowerCase())
+          : getActiveSubfunction(state);
+        const winner = structured.winner || null;
+        if (!isError && structured.ok && winner) {
+          if (rankSf && structured.promoted) {
+            rankSf.sv_path = normalizeRelPath(cwd, structured.promoted);
+            rankSf.lint_clean = Boolean(winner.lint_ok);
+            if (winner.sim_ran) rankSf.sv_verified = Boolean(winner.sim_ok);
+            if (winner.yosys_ok && Number(winner.latch_count ?? 0) === 0 && Number(winner.comb_loops ?? 0) === 0) {
+              rankSf.synth_clean = true;
+              rankSf.latch_count = 0;
+              if (winner.cells_total != null) rankSf.cells_total = Number(winner.cells_total);
+              if (winner.dff_count != null) rankSf.dff_count = Number(winner.dff_count);
+              if (winner.logic_depth != null) rankSf.logic_depth = Number(winner.logic_depth);
+            }
+            if (winner.formal_ran) rankSf.formal_verified = Boolean(winner.formal_ok);
+          }
+          contexts.push(
+            `Best-of-k Tournament WINNER for "${rankTop || rankSf?.name || 'module'}": ${winner.file} ` +
+            `(depth=${winner.logic_depth ?? 'n/a'}, cells=${winner.cells_total ?? 'n/a'})${structured.promoted ? ` -> promoted to ${structured.promoted}` : ''}.`
+          );
+        } else {
+          state.reflection.last_error_summary = buildErrorExcerpt(toolResponse);
+          contexts.push(`Best-of-k Tournament for "${rankTop || 'module'}": no candidate passed all gates. Inspect leaderboard diagnostics.`);
+        }
+      }
+
       // Track file mutations
       if (FILE_MUTATION_TOOLS.has(toolName) && !isError && !/^Error:/i.test(toolResponse.trim())) {
         const targets = extractMutationTargets(toolName, toolInput);
@@ -2399,7 +2598,14 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
             const prevMap = new Map(state.subfunctions.map((s) => [s.name, s]));
             state.subfunctions = v.entries.map((e) => {
               const prev = prevMap.get(e.name);
-              return prev ? { ...prev, calls: e.calls, complexity: e.complexity } : createSubfunctionEntry(e.name, e);
+              return prev
+                ? {
+                    ...prev,
+                    calls: e.calls,
+                    complexity: e.complexity,
+                    ...(typeof e.pseudocode_bypass === 'boolean' ? { pseudocode_bypass: e.pseudocode_bypass } : {}),
+                  }
+                : createSubfunctionEntry(e.name, e);
             });
             computeExecutionWaves(state.subfunctions);
             if (!state.active_subfunction || !prevMap.has(state.active_subfunction)) {
@@ -2470,7 +2676,10 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                 sf.lint_clean = false;
                 sf.synth_clean = false;
                 sf.quartus_verified = false;
+                sf.formal_verified = false;
+                sf.formal_depth = null;
                 sf.latch_count = null;
+                sf.logic_depth = null;
                 state.hls.hls_verified = false;
                 if (state.phase === PHASES.COMPLETED || state.phase === PHASES.SYNTHESIS_SIGNOFF) {
                   state.phase = PHASES.CODING;
@@ -2532,7 +2741,14 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
       }
 
       // Track EDA / shell verification outcomes
-      if ((SHELL_TOOLS.has(toolName) || EDA_TOOLS.has(toolName)) && toolName !== 'spec_ingest' && toolName !== 'spec_verify') {
+      if (
+        (SHELL_TOOLS.has(toolName) || EDA_TOOLS.has(toolName)) &&
+        toolName !== 'spec_ingest' &&
+        toolName !== 'spec_verify' &&
+        toolName !== 'rtl_formal_check' &&
+        toolName !== 'rtl_rank_candidates' &&
+        toolName !== 'yosys_equiv'
+      ) {
         const cmd = String(
           toolInput.command ||
             toolInput.test_path ||
@@ -2595,6 +2811,9 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                   if (g.quartus_ok) targetSf.sv_verified = true;
                   else state.hls.hls_verified = false;
                 }
+                if (g.formal_ran) {
+                  targetSf.formal_verified = Boolean(g.formal_ok);
+                }
               } else {
                 if (kinds.includes('quartus_compile') || toolName === 'quartus_compile') {
                   targetSf.quartus_verified = false;
@@ -2605,6 +2824,44 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                 if (kinds.includes('rtl_synth') && !kinds.includes('quartus_compile') && toolName !== 'quartus_compile') {
                   targetSf.synth_clean = false;
                   state.hls.hls_verified = false;
+                }
+              }
+              const coiText = structured?.coi?.summary || structured?.coi_slice || '';
+              if (coiText) {
+                targetSf.last_coi_slice = String(coiText).slice(0, 800);
+                contexts.push(
+                  '[COI Localized Repair] Apply surgical edit_file patches restricted to the Cone-of-Influence signals above; avoid rewriting unrelated verified logic.'
+                );
+              }
+              const failScore = computeModuleCheckpointScore(targetSf);
+              if (failScore >= 20 && failScore >= Number(targetSf.best_checkpoint?.score ?? 0)) {
+                snapshotBestCheckpointIfImproved(cwd, targetSf);
+              } else if (
+                state.auto_rollback !== false &&
+                targetSf.sv_path &&
+                Number(targetSf.best_checkpoint?.score ?? 0) >= 20 &&
+                Number(targetSf.rollback_count || 0) < 3
+              ) {
+                const bestAbs = path.join(cwd, targetSf.best_checkpoint.path);
+                const absSvNow = path.resolve(cwd, targetSf.sv_path);
+                const regressedSeverely =
+                  failScore < targetSf.best_checkpoint.score &&
+                  (!targetSf.lint_clean || Number(latchCount) > 0 || failScore + 20 <= targetSf.best_checkpoint.score);
+                if (regressedSeverely && fs.existsSync(bestAbs) && fs.existsSync(absSvNow)) {
+                  try {
+                    const rejectedRel = `${STATE_DIR}/checkpoints/${targetSf.name}.rejected.sv`;
+                    atomicWriteFileSync(path.join(cwd, rejectedRel), fs.readFileSync(absSvNow, 'utf8'));
+                    atomicWriteFileSync(absSvNow, fs.readFileSync(bestAbs, 'utf8'));
+                    targetSf.rollback_count = Number(targetSf.rollback_count || 0) + 1;
+                    targetSf.lint_clean = Boolean(targetSf.best_checkpoint.lint_clean);
+                    targetSf.synth_clean = Boolean(targetSf.best_checkpoint.synth_clean);
+                    targetSf.latch_count = targetSf.best_checkpoint.latch_count ?? 0;
+                    contexts.push(
+                      `[Best-Checkpoint Auto-Rollback #${targetSf.rollback_count}] Regression detected (score ${targetSf.best_checkpoint.score} -> ${failScore}; latches=${latchCount}). Broken patch saved to ${rejectedRel} and last clean checkpoint restored to ${targetSf.sv_path}. Apply a minimal edit_file fix instead of rewriting the module.`
+                    );
+                  } catch {
+                    // Non-fatal if checkpoint rollback fails
+                  }
                 }
               }
               if (state.phase === PHASES.COMPLETED) {
@@ -2854,15 +3111,22 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                 targetSf.latch_count = latches;
                 targetSf.dff_count = Number(stats.dff_count ?? stats.total_registers ?? 0);
                 targetSf.cells_total = Number(stats.cells_total ?? stats.total_logic_elements ?? 0);
+                const parsedDepth = stats.logic_depth ?? structured?.logic_depth ?? null;
+                if (parsedDepth !== null && parsedDepth !== undefined && Number.isFinite(Number(parsedDepth))) {
+                  targetSf.logic_depth = Number(parsedDepth);
+                }
                 targetSf.synth_clean = latches === 0;
                 if (isQuartus) {
                   targetSf.quartus_verified = latches === 0 && (structured?.sim_ok !== false);
                   if (structured?.sim_ok) targetSf.sv_verified = true;
                 }
+                if (structured?.gates?.formal_ran) {
+                  targetSf.formal_verified = Boolean(structured.gates.formal_ok);
+                }
                 contexts.push(
                   isQuartus
                     ? `Quartus II 13.0sp1 (Cyclone II) PASS for "${targetSf.name}": ${stats.total_logic_elements ?? 0} LE, ${stats.total_registers ?? 0} Reg, ${latches} latch.`
-                    : `Gate 3 PASS (Yosys Synthesis 0-latch, cells=${targetSf.cells_total}, dff=${targetSf.dff_count}) for "${targetSf.name}".`
+                    : `Gate 3 PASS (Yosys Synthesis 0-latch, cells=${targetSf.cells_total}, dff=${targetSf.dff_count}${targetSf.logic_depth != null ? `, depth=${targetSf.logic_depth}` : ''}) for "${targetSf.name}".`
                 );
               }
 
@@ -2893,9 +3157,11 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                     cells_total: s.cells_total,
                     dff_count: s.dff_count,
                     latch_count: s.latch_count,
+                    logic_depth: s.logic_depth ?? null,
                     lint_clean: s.lint_clean,
                     sv_verified: s.sv_verified,
                     synth_clean: s.synth_clean,
+                    formal_verified: Boolean(s.formal_verified),
                     quartus_verified: Boolean(s.quartus_verified),
                   })),
                   top_stats: topStatsForPpa,
@@ -2912,6 +3178,10 @@ async function handleHookEventUnlocked(eventName, payload, cwdOverride, deps = {
                   `3-Gate clean! Now run quartus_compile(..., regenerate_vwf=true) for remaining Cyclone II deliverable(s): [${missingQ2Names.join(', ')}].`
                 );
               }
+            }
+
+            if (targetSf && (kinds.includes('rtl_lint') || kinds.includes('rtl_sim') || kinds.includes('rtl_synth'))) {
+              snapshotBestCheckpointIfImproved(cwd, targetSf);
             }
 
             if (kinds.includes('cpp_build_test') && targetSf) {

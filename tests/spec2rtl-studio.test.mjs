@@ -31,6 +31,7 @@ import {
   ensureSpec2RtlDir,
   computeExecutionWaves,
   createSubfunctionEntry,
+  shouldBypassPseudocode,
   normalizeDictionaryEntries,
   formatPinnedContractBlock,
   validateGoldenVectorsFile,
@@ -87,12 +88,26 @@ import { calculateStepCost, resolveModelPricing, summarizeWorkspaceCost, USAGE_F
 import { expandEffortModelsInYamlBlock, writeExpandedRuntimeModelPatch } from '../src/host/model-patch.mjs';
 import { apply as applyRolePreset } from '../src/host/role-preset.mjs';
 import { importDshDep, resolveDshDepPath } from '../src/host/dsh-resolve.mjs';
-import { parseYosysStatOutput, resolveEdaTool } from '../src/host/eda-runner.mjs';
-import { apply as applyRtlHost, buildStudioSnapshot, buildSubagentFastStartBrief, isProviderAllowed, readWorkspacePreviewFile } from '../src/host/index.mjs';
-import { retrieveHardwarePatterns, DEFAULT_RAG_PATTERNS } from '../src/rag/rag-corpus.mjs';
+import { parseYosysStatOutput, extractYosysCoiSlice, resolveEdaTool, resetEdaToolCache } from '../src/host/eda-runner.mjs';
+import { apply as applyRtlHost, buildStudioSnapshot, buildSubagentFastStartBrief, isProviderAllowed, readWorkspacePreviewFile, collectSessionOutputsAndArtifacts, dshSessionProjectKey } from '../src/host/index.mjs';
+import { retrieveHardwarePatterns, formatRagContextBlock, DEFAULT_RAG_PATTERNS } from '../src/rag/rag-corpus.mjs';
+import { uploadAndParseGlobalDoc, listGlobalDocs, readGlobalDocPreview, reparseGlobalDoc, toggleGlobalDoc, deleteGlobalDoc } from '../src/core/global-docs.mjs';
 import { verifyCaseExternalOracle } from '../scripts/run-benchmark.mjs';
-import { buildKitchenWorkflow, resolveKitchenStationId, PORT_OFFSET_Y } from '../src/core/kitchen-graph.mjs';
+import { buildKitchenWorkflow, buildModuleWaveGraph, buildExecutionTimeline, computeWorkflowVerdict, cleanTimelineText, classifyCrudOp, extractToolFilePaths, resolveKitchenStationId, PORT_OFFSET_Y } from '../src/core/kitchen-graph.mjs';
 import { registerRtlTools } from '../src/host/tools.mjs';
+import {
+  CHATGPT_OAUTH_CLIENT_ID,
+  CHATGPT_PROVIDER_ID,
+  CHATGPT_CREDENTIAL_KEY,
+  generatePkcePair,
+  buildChatGptAuthorizeUrl,
+  parseChatGptCallbackInput,
+  decodeJwtPayloadSafe,
+  extractChatGptAccountClaims,
+  parseCodexAuthJson,
+  syncGrantToCredentialsYamlFile,
+  createChatGptOAuthManager,
+} from '../src/core/chatgpt-oauth.mjs';
 import { parseArgs as parseStudioCliArgs, resolveWebBindHost } from '../bin/spec2rtl-studio.mjs';
 
 function makeTmpDir(prefix = 'rtl-studio-test-') {
@@ -1978,7 +1993,7 @@ test('19. Keyed-object info_dictionary normalization across pinned contract, blu
 
     const graph = buildKitchenWorkflow(ws);
     const contractLockNode = graph.nodes.find((n) => n.id === 'block_contract_lock');
-    assert.equal(contractLockNode?.metricText, 'Ghim 2 module');
+    assert.equal(contractLockNode?.metricText, '2 pinned');
 
     // Subagent UserPromptSubmit must NOT increment human_interventions or clear awaiting_human
     const sWait = loadState(ws);
@@ -2090,7 +2105,7 @@ test('20. Stale running kitchen stations settle cleanly on transition, turn stop
       },
     });
     assert.equal(graph.nodes.some((n) => n.status === 'running'), false, 'Completed workflow must have 0 running nodes');
-    assert.match(graph.pipeline.activeAction, /^Hoàn tất/);
+    assert.match(graph.pipeline.activeAction, /^PASS ·/);
     const stById = new Map(graph.pipeline.stages.map((s) => [s.id, s]));
     assert.equal(stById.get('reflection')?.status, 'done');
     assert.equal(stById.get('signoff')?.status, 'done');
@@ -5899,11 +5914,15 @@ test('36. UI Controls, Decision Model Settings, Secret Masking & Live Connection
     assert.equal(reloaded.featureFlags.decisionConfig.hasApiKey, true);
     assert.equal(reloaded.featureFlags.decisionConfig.connection.connected, true);
 
-    // 36.4 Client bundle registers all 3 new native Cordis UI slots, dark-mode tokens & compiles cleanly
+    // 36.4 Client bundle locks Code Mode & Decision Mode toggles strictly to Settings slots, keeps read-only workflow status pills & compiles cleanly
     const pkgRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
     const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
     new Function(clientSrc); // throws SyntaxError if client.js has any syntax error
-    assert.match(clientSrc, /conversation\.input\.model\.options/);
+    assert.doesNotMatch(clientSrc, /conversation\.input\.model\.options/, 'Code/Decision toggles must NOT be exposed in chat composer');
+    assert.doesNotMatch(clientSrc, /data-rtl-toggle-codemode/, 'Workflow topbar must NOT allow toggling Code Mode');
+    assert.doesNotMatch(clientSrc, /data-rtl-toggle-decision/, 'Workflow topbar must NOT allow toggling Decision Mode');
+    assert.match(clientSrc, /data-rtl-status-codemode/);
+    assert.match(clientSrc, /data-rtl-status-decision/);
     assert.match(clientSrc, /settings\.general\.group/);
     assert.match(clientSrc, /settings\.models\.footer/);
     assert.match(clientSrc, /data-rtl-decision-dot/);
@@ -6025,5 +6044,2133 @@ test('37. Container Web Bind Resolution, CLI Flags, and Docker / GHCR Invariants
     assert.match(wf, /ghcr\.io/);
     assert.match(wf, /spec2rtl-studio:ci test/);
     assert.match(wf, /\/api\/rtl-studio\/config/);
+  }
+});
+
+test('38. ChatGPT-Only OAuth Engine: PKCE, Loopback Callback, Manual Paste, Device Code, auth.json Import, Multi-Account Quota & 429 Failover', async () => {
+  const crypto = await import('node:crypto');
+  const makeSyntheticJwt = (payload) => {
+    const h = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    const b = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${h}.${b}.syn_sig_part`;
+  };
+
+  // 38.1 Core PKCE S256, Authorize URL, Callback Parser & Base64URL JWT Claim Extraction
+  const pkce = generatePkcePair();
+  assert.ok(pkce.verifier.length >= 40);
+  assert.equal(pkce.challenge, crypto.createHash('sha256').update(pkce.verifier).digest('base64url'));
+  assert.ok(pkce.state.length >= 16);
+
+  const authUrl = buildChatGptAuthorizeUrl({
+    redirectUri: 'http://localhost:1455/auth/callback',
+    challenge: pkce.challenge,
+    state: pkce.state,
+  });
+  const parsedAuth = new URL(authUrl);
+  assert.equal(parsedAuth.origin + parsedAuth.pathname, 'https://auth.openai.com/oauth/authorize');
+  assert.equal(parsedAuth.searchParams.get('client_id'), CHATGPT_OAUTH_CLIENT_ID);
+  assert.equal(parsedAuth.searchParams.get('code_challenge'), pkce.challenge);
+  assert.equal(parsedAuth.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(parsedAuth.searchParams.get('state'), pkce.state);
+
+  // Callback input parsing across all 4 formats + CSRF state & OAuth error guards
+  assert.deepEqual(
+    parseChatGptCallbackInput(`http://localhost:1455/auth/callback?code=syn_code_1&state=${pkce.state}`, pkce.state),
+    { code: 'syn_code_1', state: pkce.state }
+  );
+  assert.deepEqual(
+    parseChatGptCallbackInput(`?code=syn_code_2&state=${pkce.state}`, pkce.state),
+    { code: 'syn_code_2', state: pkce.state }
+  );
+  assert.deepEqual(
+    parseChatGptCallbackInput(`syn_code_3#${pkce.state}`, pkce.state),
+    { code: 'syn_code_3', state: pkce.state }
+  );
+  assert.deepEqual(parseChatGptCallbackInput('syn_bare_code_4', pkce.state), { code: 'syn_bare_code_4', state: '' });
+  assert.throws(
+    () => parseChatGptCallbackInput('http://localhost:1455/auth/callback?code=syn_x&state=wrong_state', pkce.state),
+    /state mismatch/i
+  );
+  assert.throws(
+    () => parseChatGptCallbackInput('http://localhost:1455/auth/callback?error=access_denied&error_description=User+cancelled', pkce.state),
+    /access_denied/i
+  );
+
+  // Base64URL JWT containing `-` and `_` chars (where naive atob fails)
+  const synExp = Math.floor(Date.now() / 1000) + 7200;
+  const synAcct1 = 'acct_org_9999_secret_alpha_1111';
+  const synAcct2 = 'acct_org_8888_secret_beta_2222';
+  const synAcct3 = 'acct_org_7777_secret_gamma_3333';
+  const jwt1 = makeSyntheticJwt({
+    email: 'plus-user@example.test',
+    note: '>>>???~~~base64url-check___',
+    exp: synExp,
+    'https://api.openai.com/auth': { chatgpt_account_id: synAcct1, chatgpt_plan_type: 'plus' },
+  });
+  const jwt2 = makeSyntheticJwt({
+    email: 'pro-user@example.test',
+    exp: synExp,
+    'https://api.openai.com/auth': { chatgpt_account_id: synAcct2, chatgpt_plan_type: 'pro' },
+  });
+  const jwt3 = makeSyntheticJwt({
+    email: 'team-user@example.test',
+    exp: synExp,
+    'https://api.openai.com/auth': { chatgpt_account_id: synAcct3, chatgpt_plan_type: 'team' },
+  });
+  assert.ok(jwt1.includes('-') || jwt1.includes('_'));
+  assert.equal(decodeJwtPayloadSafe(jwt1)?.email, 'plus-user@example.test');
+  const claims1 = extractChatGptAccountClaims(jwt1, jwt1);
+  assert.equal(claims1.accountId, synAcct1);
+  assert.equal(claims1.email, 'plus-user@example.test');
+  assert.equal(claims1.planType, 'plus');
+
+  // 38.5 Provider lock-in check: openai-codex allowed in normal mode, blocked in strictDeepSeekOnly mode
+  assert.equal(isProviderAllowed(CHATGPT_PROVIDER_ID, false), true);
+  assert.equal(isProviderAllowed(CHATGPT_PROVIDER_ID, true), false);
+
+  // 38.2 - 38.4 Full Host Integration: Ephemeral Callback, Manual Paste, Device Code, auth.json Import, Multi-Account, 429 Failover, Redaction & Auth
+  const tmpDir = makeTmpDir('rtl-chatgpt-oauth-');
+  const accountsPath = path.join(tmpDir, 'spec2rtl-chatgpt-accounts.json');
+  const credentialsPath = path.join(tmpDir, '.credentials.yaml');
+  const codexAuthPath = path.join(tmpDir, 'codex-auth.json');
+  const synRefresh1 = 'rt_syn_refresh_token_one_secret';
+  const synRefresh2 = 'rt_syn_refresh_token_two_secret';
+  const synRefresh3 = 'rt_syn_refresh_token_three_secret';
+  const synIdToken1 = jwt1;
+
+  fs.writeFileSync(
+    codexAuthPath,
+    JSON.stringify({
+      tokens: {
+        access_token: jwt2,
+        refresh_token: synRefresh2,
+        id_token: jwt2,
+        account_id: synAcct2,
+      },
+    }),
+    'utf8'
+  );
+  const parsedCodex = parseCodexAuthJson(fs.readFileSync(codexAuthPath, 'utf8'));
+  assert.equal(parsedCodex.accountId, synAcct2);
+  assert.equal(parsedCodex.planType, 'pro');
+
+  let devicePollCount = 0;
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u === 'https://auth.openai.com/oauth/token') {
+      const form = new URLSearchParams(String(init.body || ''));
+      const grantType = form.get('grant_type');
+      const code = form.get('code');
+      if (grantType === 'authorization_code' && code === 'syn_browser_code') {
+        return {
+          ok: true,
+          status: 200,
+          async text() {
+            return JSON.stringify({ access_token: jwt1, refresh_token: synRefresh1, id_token: synIdToken1, expires_in: 3600 });
+          },
+        };
+      }
+      if (grantType === 'authorization_code' && code === 'syn_manual_code') {
+        return {
+          ok: true,
+          status: 200,
+          async text() {
+            return JSON.stringify({ access_token: jwt1, refresh_token: synRefresh1, id_token: synIdToken1, expires_in: 3600 });
+          },
+        };
+      }
+      if (grantType === 'authorization_code' && code === 'syn_device_auth_code') {
+        return {
+          ok: true,
+          status: 200,
+          async text() {
+            return JSON.stringify({ access_token: jwt3, refresh_token: synRefresh3, id_token: jwt3, expires_in: 3600 });
+          },
+        };
+      }
+      if (grantType === 'refresh_token') {
+        return {
+          ok: true,
+          status: 200,
+          async text() {
+            return JSON.stringify({ access_token: jwt2, refresh_token: 'rt_syn_rotated_token_2', id_token: jwt2, expires_in: 7200 });
+          },
+        };
+      }
+      return { ok: false, status: 400, async text() { return JSON.stringify({ error: 'invalid_grant' }); } };
+    }
+    if (u === 'https://auth.openai.com/api/accounts/deviceauth/usercode') {
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({ device_auth_id: 'da_syn_01', user_code: 'SYN1-2345', interval: 1 });
+        },
+      };
+    }
+    if (u === 'https://auth.openai.com/api/accounts/deviceauth/token') {
+      devicePollCount += 1;
+      if (devicePollCount === 1) {
+        return { ok: false, status: 404, async text() { return JSON.stringify({ error: 'authorization_pending' }); } };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({ authorization_code: 'syn_device_auth_code', code_verifier: 'syn_device_verifier' });
+        },
+      };
+    }
+    if (u === 'https://chatgpt.com/backend-api/wham/usage') {
+      const authHdr = String(init.headers?.Authorization || '');
+      const isPro = authHdr.includes(jwt2);
+      const isTeam = authHdr.includes(jwt3);
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            plan_type: isPro ? 'pro' : (isTeam ? 'team' : 'plus'),
+            rate_limit: {
+              limit_reached: false,
+              primary_window: { used_percent: isPro ? 12 : 42, limit_window_seconds: 18000, reset_at: Math.floor(Date.now() / 1000) + 3600 },
+              secondary_window: { used_percent: isPro ? 8 : 65, limit_window_seconds: 604800, reset_at: Math.floor(Date.now() / 1000) + 86400 },
+            },
+          });
+        },
+      };
+    }
+    return { ok: false, status: 404, async text() { return ''; } };
+  };
+
+  try {
+    const routes = new Map();
+    const eventHandlers = new Map();
+    const credRecords = new Map();
+    const registeredPiProviders = new Map();
+    const settingsConfigs = [];
+    const disposers = [];
+
+    const mockCredentialsSvc = {
+      async readRecord(key) { return credRecords.get(String(key)); },
+      async modifyRecord(key, mutate) {
+        const next = await mutate(credRecords.get(String(key)));
+        if (next !== undefined) credRecords.set(String(key), next);
+        return next;
+      },
+      async deleteRecord(key) { credRecords.delete(String(key)); },
+    };
+    const mockPiAiProviders = {
+      register(provider, profile) {
+        registeredPiProviders.set(provider, profile);
+        return () => { registeredPiProviders.delete(provider); };
+      },
+    };
+
+    const fakeCtx = {
+      fiber: { id: 'rtl-studio-host-fiber' },
+      get(svc) {
+        if (svc === 'credentials') return mockCredentialsSvc;
+        if (svc === 'workingDirectory') return { defaultDirectory: tmpDir };
+        return undefined;
+      },
+      effect(fn) {
+        const d = fn();
+        if (typeof d === 'function') disposers.push(d);
+      },
+      inject(deps, cb) {
+        if (deps.includes('webServer')) {
+          cb({ webServer: { register(reg) { routes.set(reg.path, reg); } } });
+        }
+        if (deps.includes('settings')) {
+          cb({ effect(fn) { fn(); }, settings: { configure(opts, fiber) { settingsConfigs.push({ opts, fiber }); } } });
+        }
+        if (deps.includes('credentials')) {
+          cb({ credentials: mockCredentialsSvc });
+        }
+        if (deps.includes('piAiProviders')) {
+          cb({ piAiProviders: mockPiAiProviders, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); } });
+        }
+      },
+      on(ev, fn) {
+        if (!eventHandlers.has(ev)) eventHandlers.set(ev, []);
+        eventHandlers.get(ev).push(fn);
+      },
+      logger: { warn() {}, info() {}, error() {} },
+    };
+
+    applyRtlHost(fakeCtx, {
+      watchWorkspace: tmpDir,
+      persistSettings: true,
+      settingsFilePath: path.join(tmpDir, 'studio.json'),
+      credentialsFilePath: credentialsPath,
+      chatgptAccountsPath: accountsPath,
+      codexAuthPath,
+      chatgptCallbackPorts: [0],
+      callbackBindHost: '127.0.0.1',
+      devicePollDelayMs: 15,
+      fetchImpl: mockFetch,
+    });
+
+    const invokeRoute = async (routePath, method = 'GET', payload = null, peer = { principal: { kind: 'owner' } }) => {
+      const reg = routes.get(routePath);
+      assert.ok(reg, `Missing route ${routePath}`);
+      let status = 200;
+      let raw = '';
+      const req = {
+        method,
+        url: routePath,
+        async *[Symbol.asyncIterator]() {
+          if (payload !== null) yield Buffer.from(JSON.stringify(payload), 'utf8');
+        },
+      };
+      await reg.handler(req, { writeHead(c) { status = c; }, end(b) { raw += b || ''; } }, peer);
+      return { status, raw, body: raw ? JSON.parse(raw) : null };
+    };
+
+    // Assert auto-settings disabled on host fiber so ModelsSection avoids API-key editor duplication
+    assert.equal(settingsConfigs.some((c) => c.opts?.auto === false), true);
+    assert.equal(registeredPiProviders.has(CHATGPT_PROVIDER_ID), false, 'openai-codex must stay inactive when 0 accounts signed in');
+
+    // 38.4 Security: all 6 ChatGPT OAuth routes require auth & enforce owner-only 403
+    const oauthEndpoints = [
+      '/api/rtl-studio/chatgpt-oauth/status',
+      '/api/rtl-studio/chatgpt-oauth/start',
+      '/api/rtl-studio/chatgpt-oauth/complete',
+      '/api/rtl-studio/chatgpt-oauth/cancel',
+      '/api/rtl-studio/chatgpt-oauth/import',
+      '/api/rtl-studio/chatgpt-oauth/accounts',
+    ];
+    for (const ep of oauthEndpoints) {
+      assert.equal(routes.get(ep)?.auth, 'required', `${ep} must require auth`);
+      const guestRes = await invokeRoute(ep, ep.endsWith('/status') ? 'GET' : 'POST', {}, { principal: { kind: 'guest' } });
+      assert.equal(guestRes.status, 403, `${ep} must return 403 for non-owner peer`);
+    }
+
+    // 38.2a Ephemeral Loopback Callback PKCE flow (real 127.0.0.1 ephemeral port!)
+    const startBrowser = await invokeRoute('/api/rtl-studio/chatgpt-oauth/start', 'POST', { mode: 'browser' });
+    assert.equal(startBrowser.status, 200);
+    assert.equal(startBrowser.body.flow.mode, 'browser');
+    assert.equal(startBrowser.body.flow.portBound, true);
+    const liveAuthUrl = new URL(startBrowser.body.flow.authUrl);
+    const liveRedirect = liveAuthUrl.searchParams.get('redirect_uri');
+    const liveState = liveAuthUrl.searchParams.get('state');
+    const cbRes = await fetch(`${liveRedirect}?code=syn_browser_code&state=${encodeURIComponent(liveState)}`);
+    assert.equal(cbRes.status, 200);
+    const cbHtml = await cbRes.text();
+    assert.match(cbHtml, /ChatGPT Connected/i);
+
+    await new Promise((r) => setTimeout(r, 40));
+    const afterBrowser = await invokeRoute('/api/rtl-studio/chatgpt-oauth/status', 'GET');
+    assert.equal(afterBrowser.body.chatgptOAuth.connected, true);
+    assert.equal(afterBrowser.body.chatgptOAuth.accountCount, 1);
+    assert.equal(afterBrowser.body.chatgptOAuth.accounts[0].email, 'plus-user@example.test');
+    assert.equal(afterBrowser.body.chatgptOAuth.accounts[0].planType, 'plus');
+    assert.equal(afterBrowser.body.chatgptOAuth.accounts[0].quota?.sessionUsedPercent, 42);
+    assert.equal(afterBrowser.body.chatgptOAuth.accounts[0].quota?.weeklyUsedPercent, 65);
+    assert.equal(registeredPiProviders.has(CHATGPT_PROVIDER_ID), true, 'openai-codex must register automatically on sign-in');
+    assert.equal(credRecords.get(CHATGPT_CREDENTIAL_KEY)?.kind, 'grant');
+    assert.equal(credRecords.get(CHATGPT_CREDENTIAL_KEY)?.payload?.accountId, synAcct1);
+    assert.equal(fs.existsSync(accountsPath), true);
+
+    // 38.2b Device Code flow (pending -> 200 token exchange -> active account)
+    const startDevice = await invokeRoute('/api/rtl-studio/chatgpt-oauth/start', 'POST', { mode: 'device' });
+    assert.equal(startDevice.status, 200);
+    assert.equal(startDevice.body.flow.mode, 'device');
+    assert.equal(startDevice.body.flow.userCode, 'SYN1-2345');
+    await new Promise((r) => setTimeout(r, 120));
+    const afterDevice = await invokeRoute('/api/rtl-studio/chatgpt-oauth/status', 'GET');
+    assert.equal(afterDevice.body.chatgptOAuth.accountCount, 2);
+    assert.equal(afterDevice.body.chatgptOAuth.accounts.some((a) => a.email === 'team-user@example.test' && a.planType === 'team'), true);
+
+    // 38.3 Import local ~/.codex/auth.json -> 3rd account in pool, switch active, refresh quota
+    const impRes = await invokeRoute('/api/rtl-studio/chatgpt-oauth/import', 'POST', { source: 'codex-cli' });
+    assert.equal(impRes.status, 200);
+    assert.equal(impRes.body.chatgptOAuth.accountCount, 3);
+    const proAcc = impRes.body.chatgptOAuth.accounts.find((a) => a.email === 'pro-user@example.test');
+    const plusAcc = impRes.body.chatgptOAuth.accounts.find((a) => a.email === 'plus-user@example.test');
+    assert.ok(proAcc && plusAcc);
+    assert.equal(proAcc.isActive, true);
+    assert.equal(credRecords.get(CHATGPT_CREDENTIAL_KEY)?.payload?.accountId, synAcct2);
+
+    const quotaRes = await invokeRoute('/api/rtl-studio/chatgpt-oauth/accounts', 'POST', { action: 'quota', accountId: proAcc.id });
+    assert.equal(quotaRes.status, 200);
+    assert.equal(quotaRes.body.chatgptOAuth.accounts.find((a) => a.id === proAcc.id)?.quota?.sessionUsedPercent, 12);
+
+    const actPlus = await invokeRoute('/api/rtl-studio/chatgpt-oauth/accounts', 'POST', { action: 'activate', accountId: plusAcc.id });
+    assert.equal(actPlus.status, 200);
+    assert.equal(actPlus.body.chatgptOAuth.activeAccountId, plusAcc.id);
+    assert.equal(credRecords.get(CHATGPT_CREDENTIAL_KEY)?.payload?.accountId, synAcct1);
+
+    // 38.3b Automatic 429 pool failover via llm/stream waterfall
+    const llmStreamListeners = eventHandlers.get('llm/stream') || [];
+    assert.equal(llmStreamListeners.length, 1);
+    let streamAttempts = 0;
+    const streamIter = llmStreamListeners[0]({ provider: CHATGPT_PROVIDER_ID, model: 'gpt-6-luna' }, () => {
+      streamAttempts += 1;
+      return (async function* () {
+        if (streamAttempts === 1) {
+          const e = new Error('HTTP 429 rate_limit exceeded');
+          e.status = 429;
+          throw e;
+        }
+        yield { type: 'text-delta', text: 'failover-ok' };
+      })();
+    });
+    const collected = [];
+    for await (const ch of streamIter) collected.push(ch);
+    assert.equal(streamAttempts, 2);
+    assert.equal(collected[0]?.text, 'failover-ok');
+    const afterFailover = await invokeRoute('/api/rtl-studio/chatgpt-oauth/status', 'GET');
+    assert.notEqual(afterFailover.body.chatgptOAuth.activeAccountId, plusAcc.id, '429 failover must switch away from rate-limited account');
+
+    // 38.4 Redaction invariant: raw tokens & raw accountIds must NEVER appear in /status, /config, or /snapshot
+    const cfgRes = await invokeRoute('/api/rtl-studio/config', 'GET');
+    const snapRes = await invokeRoute('/api/rtl-studio/snapshot', 'GET');
+    for (const rawPayload of [afterFailover.raw, cfgRes.raw, snapRes.raw]) {
+      for (const secret of [jwt1, jwt2, jwt3, synRefresh1, synRefresh2, synRefresh3, synAcct1, synAcct2, synAcct3]) {
+        assert.equal(rawPayload.includes(secret), false, `Raw secret leaked into HTTP response!`);
+      }
+    }
+
+    // Remove all accounts -> withdraws openai-codex from piAiProviders & deletes credential record
+    for (const acc of afterFailover.body.chatgptOAuth.accounts) {
+      const rm = await invokeRoute('/api/rtl-studio/chatgpt-oauth/accounts', 'POST', { action: 'remove', accountId: acc.id });
+      assert.equal(rm.status, 200);
+    }
+    assert.equal(registeredPiProviders.has(CHATGPT_PROVIDER_ID), false, 'Removing last account must withdraw openai-codex');
+    assert.equal(credRecords.has(CHATGPT_CREDENTIAL_KEY), false, 'Removing last account must delete credential grant record');
+
+    // Manual callback paste test (container / bindCallbackServer: false mode) + fallback YAML record sync
+    const yamlCredFile = path.join(tmpDir, 'fallback.credentials.yaml');
+    fs.writeFileSync(yamlCredFile, 'OTHER_KEY: keep_val\n', 'utf8');
+    syncGrantToCredentialsYamlFile(yamlCredFile, { type: 'oauth', access: jwt1, refresh: synRefresh1, expires: Date.now() + 3600_000, accountId: synAcct1 });
+    const yamlText = fs.readFileSync(yamlCredFile, 'utf8');
+    assert.match(yamlText, /^version:\s*1$/m);
+    assert.match(yamlText, /OTHER_KEY:\s*"keep_val"/);
+    assert.match(yamlText, /"llm-pi-ai\/openai-codex":/);
+    syncGrantToCredentialsYamlFile(yamlCredFile, null);
+    assert.doesNotMatch(fs.readFileSync(yamlCredFile, 'utf8'), /openai-codex/);
+
+    // Manual callback paste via /complete when bindCallbackServer is false
+    const routesManual = new Map();
+    applyRtlHost(
+      {
+        get() { return undefined; },
+        inject(deps, cb) {
+          if (deps.includes('webServer')) cb({ webServer: { register(r) { routesManual.set(r.path, r); } } });
+        },
+        on() {},
+        effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); },
+      },
+      { watchWorkspace: tmpDir, persistSettings: false, bindCallbackServer: false, fetchImpl: mockFetch }
+    );
+    const callManual = async (ep, payload) => {
+      let status = 200;
+      let raw = '';
+      await routesManual.get(ep).handler(
+        { method: 'POST', url: ep, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(payload), 'utf8'); } },
+        { writeHead(c) { status = c; }, end(b) { raw += b || ''; } },
+        { principal: { kind: 'owner' } }
+      );
+      return { status, body: JSON.parse(raw) };
+    };
+    const mStart = await callManual('/api/rtl-studio/chatgpt-oauth/start', { mode: 'browser' });
+    assert.equal(mStart.status, 200);
+    assert.equal(mStart.body.flow.portBound, false);
+    assert.equal(mStart.body.flow.manualPasteRequired, true);
+    const mState = new URL(mStart.body.flow.authUrl).searchParams.get('state');
+    const mDone = await callManual('/api/rtl-studio/chatgpt-oauth/complete', {
+      callbackInput: `http://localhost:1455/auth/callback?code=syn_manual_code&state=${mState}`,
+    });
+    assert.equal(mDone.status, 200);
+    assert.equal(mDone.body.chatgptOAuth.connected, true);
+
+    // Client bundle check for ChatGPT OAuth UI card
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    new Function(clientSrc);
+    assert.match(clientSrc, /spec2rtl-chatgpt-oauth/);
+    assert.match(clientSrc, /data-rtl-chatgpt-oauth/);
+    assert.match(clientSrc, /\/api\/rtl-studio\/chatgpt-oauth\//);
+
+    for (const d of disposers) {
+      try { d(); } catch {}
+    }
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('39. Workflow UX: camera math, cursor-centered zoom, soft clamp, wheel classification & passive-false contract', () => {
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+
+  // Execute client bundle against a minimal mock window to exercise real browser helpers
+  let registered = null;
+  const mockWin = {
+    __ModuleLoader__: {
+      load(def) { registered = def; },
+    },
+  };
+  new Function('window', clientSrc)(mockWin);
+  assert.ok(registered && typeof registered.factory === 'function', 'client bundle must register factory');
+  registered.factory((id) => (id === 'react' ? { createElement() {} } : {}));
+
+  const cam = mockWin.__SPEC2RTL_WF_CAMERA__;
+  assert.ok(cam, 'window.__SPEC2RTL_WF_CAMERA__ must be exposed');
+  assert.equal(cam.MIN_WF_ZOOM, 0.25);
+  assert.equal(cam.MAX_WF_ZOOM, 2.5);
+
+  // 39.1 Cursor-centered zoom invariance
+  const initialView = { x: 40, y: 60, zoom: 1.0 };
+  const focalX = 520;
+  const focalY = 310;
+  const wxBefore = (focalX - initialView.x) / initialView.zoom;
+  const wyBefore = (focalY - initialView.y) / initialView.zoom;
+  const zoomedIn = cam.zoomWorkflowAroundPoint(initialView, 1.8, focalX, focalY, 1280, 720, 1424, 548);
+  assert.equal(zoomedIn.zoom, 1.8);
+  const screenXAfter = zoomedIn.x + wxBefore * zoomedIn.zoom;
+  const screenYAfter = zoomedIn.y + wyBefore * zoomedIn.zoom;
+  assert.ok(Math.abs(screenXAfter - focalX) < 0.5, `focal X drifted: ${screenXAfter} vs ${focalX}`);
+  assert.ok(Math.abs(screenYAfter - focalY) < 0.5, `focal Y drifted: ${screenYAfter} vs ${focalY}`);
+
+  // Zoom clamp bounds [0.25, 2.5]
+  assert.equal(cam.zoomWorkflowAroundPoint(initialView, 9.9, 500, 300, 1280, 720).zoom, 2.5);
+  assert.equal(cam.zoomWorkflowAroundPoint(initialView, 0.01, 500, 300, 1280, 720).zoom, 0.25);
+
+  // 39.2 Soft viewport clamping keeps diagram reachable across zoom levels
+  for (const z of [0.25, 1.0, 2.5]) {
+    const farLeft = cam.clampWorkflowView({ x: -99999, y: -99999, zoom: z }, 1200, 700, 1424, 548);
+    const farRight = cam.clampWorkflowView({ x: 99999, y: 99999, zoom: z }, 1200, 700, 1424, 548);
+    assert.ok(farLeft.x + 1424 * z >= 40, `diagram lost off left edge at z=${z}`);
+    assert.ok(farLeft.y + 548 * z >= 40, `diagram lost off top edge at z=${z}`);
+    assert.ok(farRight.x <= 1200 - 40, `diagram lost off right edge at z=${z}`);
+    assert.ok(farRight.y <= 700 - 40, `diagram lost off bottom edge at z=${z}`);
+  }
+
+  // 39.3 Fit-to-viewport centering across wide and narrow containers
+  const fitWide = cam.computeFitWorkflowView(1440, 780, 1424, 548);
+  assert.ok(fitWide.zoom >= 0.95 && fitWide.zoom <= 1.05, `unexpected wide fit zoom: ${fitWide.zoom}`);
+  assert.ok(fitWide.x >= 0 && fitWide.y >= 40, `wide fit not centered: (${fitWide.x}, ${fitWide.y})`);
+  const fitNarrow = cam.computeFitWorkflowView(720, 520, 1424, 548);
+  assert.ok(fitNarrow.zoom >= 0.45 && fitNarrow.zoom <= 0.55, `unexpected narrow fit zoom: ${fitNarrow.zoom}`);
+
+  // 39.4 Wheel / Touchpad / Mouse gesture classification
+  const t0 = 10000;
+  assert.equal(cam.classifyWheelGesture({ ctrlKey: true, deltaY: -8, deltaMode: 0 }, 0, t0).kind, 'pinch_zoom');
+  assert.equal(cam.classifyWheelGesture({ metaKey: true, deltaY: 12, deltaMode: 0 }, 0, t0).kind, 'pinch_zoom');
+  assert.equal(cam.classifyWheelGesture({ altKey: true, deltaY: -20, deltaMode: 0 }, 0, t0).kind, 'wheel_zoom');
+  const shiftPan = cam.classifyWheelGesture({ shiftKey: true, deltaX: 0, deltaY: 100, deltaMode: 0 }, 0, t0);
+  assert.equal(shiftPan.kind, 'pan');
+  assert.equal(shiftPan.dx, -100);
+  assert.equal(shiftPan.dy, 0);
+  assert.equal(cam.classifyWheelGesture({ deltaX: 0, deltaY: -120, wheelDeltaY: 120, deltaMode: 0 }, 0, t0).kind, 'wheel_zoom');
+  assert.equal(cam.classifyWheelGesture({ deltaX: 0, deltaY: -3, deltaMode: 1 }, 0, t0).kind, 'wheel_zoom');
+  const tpDiag = cam.classifyWheelGesture({ deltaX: 18, deltaY: 10, deltaMode: 0 }, 0, t0);
+  assert.equal(tpDiag.kind, 'pan');
+  assert.equal(tpDiag.isTouchpad, true);
+  const tpSmall = cam.classifyWheelGesture({ deltaX: 0, deltaY: 14, wheelDeltaY: -42, deltaMode: 0 }, 0, t0);
+  assert.equal(tpSmall.kind, 'pan');
+  assert.equal(tpSmall.isTouchpad, true);
+  const tpMomentum = cam.classifyWheelGesture({ deltaX: 0, deltaY: 58, deltaMode: 0 }, t0 - 120, t0);
+  assert.equal(tpMomentum.kind, 'pan');
+  assert.equal(tpMomentum.isTouchpad, true);
+
+  // 39.5 Inspector auto-pan rescues right-edge node when 348px drawer opens
+  const signoffNode = { id: 'block_signoff', x: 1216, y: 120, width: 176, height: 74 };
+  const preOpenView = { x: 20, y: 40, zoom: 0.95 };
+  const narrowedCanvasW = 1400 - 348; // 1052px left of docked Inspector
+  const rescued = cam.panNodeIntoComfortZone(preOpenView, signoffNode, narrowedCanvasW, 720, 1424, 548);
+  const rescuedRight = rescued.x + (signoffNode.x + signoffNode.width) * rescued.zoom;
+  const rescuedLeft = rescued.x + signoffNode.x * rescued.zoom;
+  assert.ok(rescued.x < preOpenView.x, 'expected camera to pan left so signoff node clears Inspector');
+  assert.ok(rescuedLeft >= 12 && rescuedRight <= narrowedCanvasW - 12, `node still clipped: [${rescuedLeft}, ${rescuedRight}] in 0..${narrowedCanvasW}`);
+
+  // 39.6 Static contract checks on client.js UX hardening & DSH UI parity
+  assert.match(clientSrc, /addEventListener\('wheel',\s*onViewportWheel,\s*\{\s*passive:\s*false\s*\}\)/);
+  assert.match(clientSrc, /addEventListener\('wheel',\s*onPageWheel,\s*\{\s*passive:\s*false\s*\}\)/);
+  assert.match(clientSrc, /addEventListener\('gesturechange',\s*onGestureChange,\s*\{\s*passive:\s*false\s*\}\)/);
+  assert.match(clientSrc, /overscroll-behavior:\s*none;/);
+  assert.match(clientSrc, /data-rtl-zoom-reset/);
+  assert.match(clientSrc, /data-rtl-canvas-hint/);
+  assert.match(clientSrc, /data-rtl-canvas-dock/);
+  assert.match(clientSrc, /30d Monthly/);
+  assert.doesNotMatch(clientSrc, /onWheel:\s*onCanvasWheel/, 'must not use React passive onWheel');
+  assert.doesNotMatch(clientSrc, /\.rtl-wf-world\s*\{[^}]*will-change:\s*transform/, 'will-change: transform on .rtl-wf-world blurs zoomed nodes in Blink');
+  assert.doesNotMatch(clientSrc, /h\(\s*['"]select['"]/, 'must use native DSH Menu instead of legacy OS <select>');
+  assert.match(clientSrc, /SegmentedControl/);
+  assert.match(clientSrc, /\bMenu\b/);
+  assert.match(clientSrc, /\bPill\b/);
+  assert.match(clientSrc, /\bTooltip\b/);
+});
+
+test('40. Workflow v2 & SOTA RTL Engine: Yosys LTP/SCC, COI fault localization, Formal SAT BMC, Best-of-k tournament, workflow/* SSE & 3-Mode UI', async () => {
+  const ws = makeTmpDir('rtl-wf-v2-');
+  try {
+    ensureSpec2RtlDir(ws);
+    fs.mkdirSync(path.join(ws, 'rtl'), { recursive: true });
+    fs.mkdirSync(path.join(ws, '.spec2rtl', 'golden'), { recursive: true });
+
+    // 40.1 evaluatePreToolGateSync blocks `workflow` before Stage 1 contract lock, allows once locked
+    const gateBefore = evaluatePreToolGateSync(ws, { tool_name: 'workflow', tool_input: { script: 'await phase("w0", () => {})' }, agent_role: 'rtl-orchestrator' });
+    assert.equal(gateBefore.decision, 'deny');
+    assert.match(gateBefore.reason, /Stage 1 Contract Gate/);
+
+    const plan = {
+      target_flow: 'native_sv',
+      top_module: 'top_sys',
+      subfunctions: [
+        { name: 'leaf_a', calls: [], complexity: 'simple' },
+        { name: 'leaf_b', calls: [], complexity: 'simple' },
+        { name: 'top_sys', calls: ['leaf_a', 'leaf_b'], complexity: 'simple' },
+      ],
+    };
+    const dict = {
+      subfunctions: [
+        {
+          name: 'leaf_a',
+          inputs: [{ name: 'a', width: 4 }, { name: 'b', width: 4 }],
+          outputs: [{ name: 'y', width: 4 }],
+          clock_domain: 'combinational',
+          reset_polarity: 'none',
+          latency_cycles: 0,
+          handshake: 'none',
+          functionality: '4-bit combinational adder',
+          steps: ['y = a + b'],
+          reference: 'SPEC',
+        },
+        {
+          name: 'leaf_b',
+          inputs: [{ name: 'x', width: 4 }],
+          outputs: [{ name: 'z', width: 4 }],
+          clock_domain: 'combinational',
+          reset_polarity: 'none',
+          latency_cycles: 0,
+          handshake: 'none',
+          functionality: '4-bit inverter',
+          steps: ['z = ~x'],
+          reference: 'SPEC',
+        },
+        {
+          name: 'top_sys',
+          inputs: [{ name: 'a', width: 4 }, { name: 'b', width: 4 }],
+          outputs: [{ name: 'good_y', width: 4 }, { name: 'bad_y', width: 4 }],
+          clock_domain: 'combinational',
+          reset_polarity: 'none',
+          latency_cycles: 0,
+          handshake: 'none',
+          functionality: 'Dual output combiner',
+          steps: ['good_y = a ^ b; bad_y = leaf_a(a,b) + leaf_b(b)'],
+          reference: 'SPEC',
+        },
+      ],
+    };
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'summaries.md'), '# Workflow v2 Test Spec\nMulti-wave combinational design for Workflow v2 test.\n', 'utf8');
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'plan.json'), JSON.stringify(plan, null, 2), 'utf8');
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'info_dictionary.json'), JSON.stringify(dict, null, 2), 'utf8');
+    await handleHookEvent('PostToolUse', { tool_name: 'write', tool_input: { file_path: '.spec2rtl/plan.json' } }, ws);
+    await handleHookEvent('PostToolUse', { tool_name: 'spec_verify', tool_input: { target: 'contract' }, tool_result_data: { ok: true, mode: 'contract' } }, ws);
+
+    const gateAfter = evaluatePreToolGateSync(ws, { tool_name: 'workflow', tool_input: { script: 'await phase("w0", () => {})' }, agent_role: 'rtl-orchestrator' });
+    assert.equal(gateAfter.decision, 'allow', 'workflow tool must be allowed after Stage 1 contract lock');
+
+    // 40.2 Live EDA SOTA upgrades (Yosys LTP/SCC, COI fault localization, Formal SAT BMC, Best-of-k Tournament)
+    const [vTool, iTool, yTool] = await Promise.all([
+      resolveEdaTool('verilator'),
+      resolveEdaTool('iverilog'),
+      resolveEdaTool('yosys'),
+    ]);
+
+    if (vTool.found && iTool.found && yTool.found) {
+      const tools = captureTools(ws);
+      const yosysSynth = tools.get('yosys_synth');
+      const rtlSim = tools.get('rtl_sim');
+      const formalCheck = tools.get('rtl_formal_check');
+      const rankCandidates = tools.get('rtl_rank_candidates');
+      assert.ok(formalCheck, 'rtl_formal_check tool must be registered');
+      assert.ok(rankCandidates, 'rtl_rank_candidates tool must be registered');
+
+      // 40.2a yosys_synth returns logic_depth (ltp -noff) and comb_loops=0 on valid RTL, fails on combinational loop
+      const validAddPath = path.join(ws, 'rtl', 'leaf_a.sv');
+      fs.writeFileSync(
+        validAddPath,
+        'module leaf_a(input wire [3:0] a, input wire [3:0] b, output wire [3:0] y);\n  assign y = a + b;\nendmodule\n',
+        'utf8'
+      );
+      const yOk = await yosysSynth.execute({ top: 'leaf_a', files: ['rtl/leaf_a.sv'] });
+      assert.equal(yOk.ok, true);
+      assert.equal(yOk.comb_loops, 0);
+      assert.ok(Number(yOk.logic_depth) >= 1, `expected logic_depth >= 1, got ${yOk.logic_depth}`);
+      assert.match(yOk.summary, /depth=\d+/);
+
+      // Persist logic_depth into state via PostToolUse
+      await handleHookEvent('PostToolUse', {
+        tool_name: 'yosys_synth',
+        tool_input: { top: 'leaf_a', files: ['rtl/leaf_a.sv'] },
+        tool_response: yOk.summary,
+        tool_result_data: yOk,
+        is_error: false,
+      }, ws);
+      assert.equal(loadState(ws).subfunctions.find((s) => s.name === 'leaf_a').logic_depth, yOk.logic_depth);
+
+      const combLoopPath = path.join(ws, 'rtl', 'comb_loop.sv');
+      fs.writeFileSync(
+        combLoopPath,
+        'module comb_loop(input wire a, output wire y);\n  assign y = a ^ y;\nendmodule\n',
+        'utf8'
+      );
+      const yLoop = await yosysSynth.execute({ top: 'comb_loop', files: ['rtl/comb_loop.sv'] });
+      assert.equal(yLoop.ok, false, 'combinational loop must fail yosys_synth via scc -expect 0');
+      assert.ok(Number(yLoop.comb_loops) >= 1, `expected comb_loops >= 1, got ${yLoop.comb_loops}`);
+
+      // 40.2b rtl_formal_check proves safe modulo-10 counter AND catches buggy counter with CEX VCD (zero RTL mutation!)
+      const safeCntSrc = [
+        'module mod10_cnt(',
+        '  input wire clk,',
+        '  input wire rst_n,',
+        '  input wire en,',
+        '  output reg [3:0] q',
+        ');',
+        '  always @(posedge clk or negedge rst_n) begin',
+        '    if (!rst_n) q <= 4\'d0;',
+        '    else if (en) q <= (q == 4\'d9) ? 4\'d0 : (q + 4\'d1);',
+        '  end',
+        'endmodule',
+        '',
+      ].join('\n');
+      const safeCntPath = path.join(ws, 'rtl', 'mod10_cnt.sv');
+      fs.writeFileSync(safeCntPath, safeCntSrc, 'utf8');
+      const fPass = await formalCheck.execute({
+        top: 'mod10_cnt',
+        files: ['rtl/mod10_cnt.sv'],
+        assertions: ['q <= 4\'d9'],
+        depth: 12,
+      });
+      assert.equal(fPass.ok, true, `expected formal proof PASS: ${fPass.summary}`);
+      assert.equal(fPass.proven, true);
+      assert.equal(fs.readFileSync(safeCntPath, 'utf8'), safeCntSrc, 'rtl_formal_check must NEVER mutate rtl/*.sv');
+
+      const buggyCntSrc = safeCntSrc.replace("4'd9", "4'd11");
+      const buggyCntPath = path.join(ws, 'rtl', 'mod10_bug.sv');
+      fs.writeFileSync(buggyCntPath, buggyCntSrc.replace('module mod10_cnt', 'module mod10_bug'), 'utf8');
+      const fFail = await formalCheck.execute({
+        top: 'mod10_bug',
+        files: ['rtl/mod10_bug.sv'],
+        assertions: ['q <= 4\'d9'],
+        depth: 12,
+      });
+      assert.equal(fFail.ok, false, 'buggy counter must fail formal BMC');
+      assert.equal(fFail.proven, false);
+      assert.ok(fFail.cex_vcd && fs.existsSync(path.join(ws, fFail.cex_vcd)), 'formal counterexample VCD must be saved');
+
+      // PostToolUse tracks formal_verified on subfunction
+      await handleHookEvent('PostToolUse', {
+        tool_name: 'rtl_formal_check',
+        tool_input: { top: 'leaf_a', files: ['rtl/leaf_a.sv'], depth: 8 },
+        tool_response: 'Q.E.D.',
+        tool_result_data: { ok: true, proven: true, top: 'leaf_a', depth: 8 },
+        is_error: false,
+      }, ws);
+      const stAfterFormal = loadState(ws);
+      assert.equal(stAfterFormal.subfunctions.find((s) => s.name === 'leaf_a').formal_verified, true);
+      assert.equal(stAfterFormal.subfunctions.find((s) => s.name === 'leaf_a').formal_depth, 8);
+
+      // 40.2c rtl_sim Golden Oracle failure auto-appends Yosys COI Fault Cone focusing on failing output port
+      const coiModPath = path.join(ws, 'rtl', 'coi_dut.sv');
+      fs.writeFileSync(
+        coiModPath,
+        [
+          'module coi_dut(',
+          '  input wire [3:0] good_in,',
+          '  input wire [3:0] bad_in,',
+          '  output wire [3:0] good_y,',
+          '  output wire [3:0] bad_y',
+          ');',
+          '  wire [3:0] good_wire = good_in ^ 4\'h5;',
+          '  wire [3:0] bad_wire = bad_in + 4\'d2; // Bug: should be +1',
+          '  assign good_y = good_wire;',
+          '  assign bad_y = bad_wire;',
+          'endmodule',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(ws, '.spec2rtl', 'golden', 'coi_dut_vectors.json'),
+        JSON.stringify({
+          clock_domain: 'combinational',
+          reset_polarity: 'none',
+          latency_cycles: 0,
+          ports: [
+            { name: 'good_in', width: 4, dir: 'INPUT' },
+            { name: 'bad_in', width: 4, dir: 'INPUT' },
+            { name: 'good_y', width: 4, dir: 'OUTPUT' },
+            { name: 'bad_y', width: 4, dir: 'OUTPUT' },
+          ],
+          vectors: [
+            { cycle: 0, inputs: { good_in: 1, bad_in: 1 }, expected_outputs: { good_y: 4, bad_y: 2 } },
+            { cycle: 1, inputs: { good_in: 2, bad_in: 3 }, expected_outputs: { good_y: 7, bad_y: 4 } },
+            { cycle: 2, inputs: { good_in: 4, bad_in: 5 }, expected_outputs: { good_y: 1, bad_y: 6 } },
+            { cycle: 3, inputs: { good_in: 7, bad_in: 7 }, expected_outputs: { good_y: 2, bad_y: 8 } },
+          ],
+        }),
+        'utf8'
+      );
+      const simCoiRes = await rtlSim.execute({ top: 'coi_dut', files: ['rtl/coi_dut.sv'] });
+      assert.equal(simCoiRes.ok, false);
+      assert.match(simCoiRes.summary, /\[COI Fault Cone -> "bad_y"\]/);
+      assert.ok(simCoiRes.coi?.coneSignals?.includes('bad_in'), `COI must include bad_in: ${JSON.stringify(simCoiRes.coi)}`);
+      assert.equal(simCoiRes.coi?.coneSignals?.includes('good_in'), false, 'COI must exclude unrelated good_in cone');
+
+      // Direct extractYosysCoiSlice check
+      const directCoi = await extractYosysCoiSlice(ws, ['rtl/coi_dut.sv'], 'coi_dut', 'good_y');
+      assert.equal(directCoi.ok, true);
+      assert.ok(directCoi.coneSignals.includes('good_in'));
+      assert.equal(directCoi.coneSignals.includes('bad_in'), false);
+
+      // 40.2d MAGE Best-of-k Candidate Tournament ranks by passAll -> logic_depth -> cells_total and promotes winner
+      fs.writeFileSync(
+        path.join(ws, '.spec2rtl', 'golden', 'leaf_a_vectors.json'),
+        JSON.stringify({
+          vectors: [
+            { cycle: 0, inputs: { a: 1, b: 2 }, expected_outputs: { y: 3 } },
+            { cycle: 1, inputs: { a: 4, b: 5 }, expected_outputs: { y: 9 } },
+            { cycle: 2, inputs: { a: 7, b: 8 }, expected_outputs: { y: 15 } },
+            { cycle: 3, inputs: { a: 0, b: 6 }, expected_outputs: { y: 6 } },
+          ],
+        }),
+        'utf8'
+      );
+      // Candidate 1: buggy output
+      fs.writeFileSync(
+        path.join(ws, 'rtl', 'leaf_a_c1.sv'),
+        'module leaf_a(input wire [3:0] a, input wire [3:0] b, output wire [3:0] y);\n  assign y = a ^ b;\nendmodule\n',
+        'utf8'
+      );
+      // Candidate 2: passes, explicit bit-sliced ripple-carry adder (higher logic_depth & cells than single $add)
+      fs.writeFileSync(
+        path.join(ws, 'rtl', 'leaf_a_c2.sv'),
+        [
+          'module leaf_a(input wire [3:0] a, input wire [3:0] b, output wire [3:0] y);',
+          '  wire c0 = a[0] & b[0];',
+          '  wire c1 = (a[1] & b[1]) | ((a[1] ^ b[1]) & c0);',
+          '  wire c2 = (a[2] & b[2]) | ((a[2] ^ b[2]) & c1);',
+          '  assign y = { a[3] ^ b[3] ^ c2, a[2] ^ b[2] ^ c1, a[1] ^ b[1] ^ c0, a[0] ^ b[0] };',
+          'endmodule',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      // Candidate 3: clean optimal adder
+      fs.writeFileSync(
+        path.join(ws, 'rtl', 'leaf_a_c3.sv'),
+        'module leaf_a(input wire [3:0] a, input wire [3:0] b, output wire [3:0] y);\n  assign y = a + b;\nendmodule\n',
+        'utf8'
+      );
+      const rankRes = await rankCandidates.execute({
+        top: 'leaf_a',
+        candidates: ['rtl/leaf_a_c1.sv', 'rtl/leaf_a_c2.sv', 'rtl/leaf_a_c3.sv'],
+        promote_to: 'rtl/leaf_a_promoted.sv',
+      });
+      assert.equal(rankRes.ok, true, `Tournament should pass: ${rankRes.summary}`);
+      assert.equal(rankRes.winner.file, 'rtl/leaf_a_c3.sv');
+      assert.equal(rankRes.promoted, 'rtl/leaf_a_promoted.sv');
+      assert.equal(rankRes.leaderboard[rankRes.leaderboard.length - 1].file, 'rtl/leaf_a_c1.sv');
+      assert.match(fs.readFileSync(path.join(ws, 'rtl', 'leaf_a_promoted.sv'), 'utf8'), /assign y = a \+ b;/);
+    }
+
+    // 40.3 Host DSH workflow/* events + child workflow/ralph pruning + buildKitchenWorkflow moduleDag & timeline
+    const handlers = new Map();
+    const restrictedCalls = [];
+    const childAgent = {
+      id: 'wf-child-1',
+      session: { id: 'wf-child-1', header: { cwd: ws, agentPreset: 'rtl-workhorse', origin: 'subagent', delegationDepth: 1 } },
+      inject() {},
+      ctx: {
+        tools: {
+          restrict(spec) { restrictedCalls.push(spec); },
+        },
+      },
+    };
+    const fakeCtx = {
+      get(name) {
+        if (name === 'agents') return { get: (id) => (id === 'wf-child-1' ? childAgent : undefined) };
+        if (name === 'workingDirectory') return { defaultDirectory: ws, get: () => ws, ensure: async () => ws };
+        return undefined;
+      },
+      inject() {},
+      on(ev, fn) {
+        if (!handlers.has(ev)) handlers.set(ev, []);
+        handlers.get(ev).push(fn);
+      },
+    };
+    applyRtlHost(fakeCtx, { watchWorkspace: ws, decisionDriver: 'local' });
+
+    // Child subagent must have workflow & ralph pruned
+    for (const fn of handlers.get('subagent/start') || []) {
+      fn({ id: 'wf-child-1', agentPreset: 'rtl-workhorse', label: 'leaf_a worker' });
+    }
+    assert.ok(restrictedCalls.length >= 1);
+    assert.ok(restrictedCalls[0].deny.includes('workflow'), 'child subagent must deny workflow');
+    assert.ok(restrictedCalls[0].deny.includes('ralph'), 'child subagent must deny ralph');
+
+    // Emit native workflow/* events and check projection into kitchen_activity.json + Timeline
+    const emitSync = (ev, payload) => {
+      for (const fn of handlers.get(ev) || []) fn(payload);
+    };
+    emitSync('workflow/start', { runId: 'run-40', name: 'Wave 0+1 Build', cwd: ws });
+    emitSync('workflow/phase', { runId: 'run-40', phase: 'Wave 0 Parallel', status: 'running', cwd: ws });
+    emitSync('workflow/agent-start', { runId: 'run-40', agentId: 'wa-1', agentPreset: 'rtl-workhorse', label: 'leaf_a', cwd: ws });
+    emitSync('workflow/agent-end', { runId: 'run-40', agentId: 'wa-1', ok: true, cwd: ws });
+    emitSync('workflow/phase', { runId: 'run-40', phase: 'Wave 0 Parallel', status: 'done', cwd: ws });
+    emitSync('workflow/end', { runId: 'run-40', ok: true, cwd: ws });
+
+    const kGraph = buildKitchenWorkflow(ws);
+    // Blueprint invariants preserved (Tests 13/15 compatibility)
+    assert.equal(kGraph.zones.length, 5);
+    assert.equal(kGraph.nodes.length, 20);
+    assert.ok(kGraph.nodes.every((n) => Array.isArray(n.xrayLines)));
+    // Dynamic Module DAG populated cleanly
+    assert.equal(kGraph.moduleDag.available, true);
+    assert.equal(kGraph.moduleDag.zones.length, 3, 'Wave 0 + Wave 1 + Signoff zones');
+    assert.equal(kGraph.moduleDag.nodes.length, 4, 'leaf_a + leaf_b + top_sys + mod_signoff');
+    assert.ok(kGraph.moduleDag.edges.some((e) => e.from === 'mod_leaf_a' && e.to === 'mod_top_sys'));
+    assert.ok(kGraph.moduleDag.edges.some((e) => e.from === 'mod_top_sys' && e.to === 'mod_signoff'));
+    const leafModNode = kGraph.moduleDag.nodes.find((n) => n.id === 'mod_leaf_a');
+    assert.ok(leafModNode && Array.isArray(leafModNode.xrayLines) && leafModNode.checkpoints.length === 4);
+    // Timeline waterfall contains workflow/* run & phase entries
+    assert.ok(kGraph.timeline.entries.length >= 3);
+    assert.ok(kGraph.timeline.entries.some((e) => e.kind === 'workflow' && /Wave 0 Parallel/.test(e.title)));
+    assert.equal(kGraph.timeline.summary.workflowRuns, 1);
+
+    // 40.4 Client bundle checks for Workflow v2 3-Mode UI & Semantic Zoom
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    new Function(clientSrc);
+    assert.match(clientSrc, /rtl-wf-view-mode/);
+    assert.match(clientSrc, /Module DAG/);
+    assert.match(clientSrc, /Pipeline/);
+    assert.doesNotMatch(clientSrc, /Open Blueprint/);
+    assert.match(clientSrc, /Timeline/);
+    assert.match(clientSrc, /data-rtl-lod/);
+    assert.match(clientSrc, /data-rtl-timeline-view/);
+    assert.doesNotMatch(clientSrc, /\.rtl-wf-world\s*\{[^}]*will-change:\s*transform/);
+    assert.doesNotMatch(clientSrc, /h\(\s*['"]select['"]/);
+  } finally {
+    try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('41. Embedded Dependencies (unpdf + @yowasp/yosys Tier-3 Fallback), Docker/OAuth Loopback Bridge, Settings-Only Mode Lock & Scrollable Timeline', async () => {
+  const ws = makeTmpDir('rtl-embed-t41-');
+  const prevForceWasm = process.env.SPEC2RTL_FORCE_WASM_EDA;
+  const prevOauthBind = process.env.SPEC2RTL_OAUTH_BIND_HOST;
+
+  const buildMinimalPdf = (lines) => {
+    const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+    const ops = ['BT', '/F1 12 Tf', '72 720 Td'];
+    lines.forEach((ln, idx) => {
+      if (idx > 0) ops.push('0 -18 Td');
+      ops.push(`(${esc(ln)}) Tj`);
+    });
+    ops.push('ET');
+    const stream = ops.join('\n');
+    const objects = [
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+      '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+      '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+      `5 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream\nendobj\n`,
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offsets = [0];
+    for (const obj of objects) {
+      offsets.push(Buffer.byteLength(pdf, 'utf8'));
+      pdf += obj;
+    }
+    const xrefOffset = Buffer.byteLength(pdf, 'utf8');
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i < offsets.length; i++) {
+      pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+    return Buffer.from(pdf, 'utf8');
+  };
+
+  try {
+    const tools = captureTools(ws);
+
+    // 41.1 Pure-JS PDF spec_ingest via embedded `unpdf` (zero Python dependency)
+    const pdfPath = path.join(ws, 'mod_counter_spec.pdf');
+    fs.writeFileSync(
+      pdfPath,
+      buildMinimalPdf([
+        '# Modulo Counter Spec',
+        'input clk, input rst_n, input en',
+        'output [3:0] count',
+        'Modulo-10 saturating synchronous counter reset active-low.',
+      ])
+    );
+    const ingRes = await tools.get('spec_ingest').execute({ spec_path: 'mod_counter_spec.pdf' });
+    assert.equal(ingRes.ok, true, `unpdf spec_ingest failed: ${ingRes.summary}`);
+    assert.equal(ingRes.extraction_engine, 'unpdf');
+    const extractedTxt = fs.readFileSync(path.join(ws, '.spec2rtl', 'spec_extracted.txt'), 'utf8');
+    assert.match(extractedTxt, /--- \[PAGE 1\] ---/);
+    assert.match(extractedTxt, /Modulo Counter Spec/);
+    assert.match(extractedTxt, /count/);
+
+    // 41.2 Embedded @yowasp/yosys Tier-3 WASM fallback (SPEC2RTL_FORCE_WASM_EDA=1)
+    process.env.SPEC2RTL_FORCE_WASM_EDA = '1';
+    resetEdaToolCache();
+
+    const resolvedYosys = await resolveEdaTool('yosys', { noCache: true });
+    assert.equal(resolvedYosys.found, true);
+    assert.equal(resolvedYosys.backend, 'wasm-yosys');
+
+    fs.mkdirSync(path.join(ws, 'rtl'), { recursive: true });
+    fs.mkdirSync(path.join(ws, '.spec2rtl', 'golden'), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, '.spec2rtl', 'info_dictionary.json'),
+      JSON.stringify([
+        {
+          name: 'mod10_cnt',
+          clock_domain: 'clk',
+          reset_polarity: 'async_active_low',
+          latency_cycles: 1,
+          inputs: [
+            { name: 'clk', width: 1 },
+            { name: 'rst_n', width: 1 },
+            { name: 'en', width: 1 },
+          ],
+          outputs: [{ name: 'q', width: 4 }],
+        },
+      ]),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(ws, '.spec2rtl', 'golden', 'mod10_cnt_vectors.json'),
+      JSON.stringify({
+        vectors: [
+          { inputs: { rst_n: 0, en: 0 }, expected_outputs: { q: 0 } },
+          { inputs: { rst_n: 1, en: 1 }, expected_outputs: { q: 1 } },
+          { inputs: { rst_n: 1, en: 1 }, expected_outputs: { q: 2 } },
+          { inputs: { rst_n: 1, en: 0 }, expected_outputs: { q: 2 } },
+          { inputs: { rst_n: 1, en: 1 }, expected_outputs: { q: 3 } },
+        ],
+      }),
+      'utf8'
+    );
+
+    const goodRtlRel = 'rtl/mod10_cnt.sv';
+    fs.writeFileSync(
+      path.join(ws, goodRtlRel),
+      [
+        'module mod10_cnt (',
+        '  input wire clk,',
+        '  input wire rst_n,',
+        '  input wire en,',
+        '  output reg [3:0] q',
+        ');',
+        '  always @(posedge clk or negedge rst_n) begin',
+        '    if (!rst_n) q <= 4\'d0;',
+        '    else if (en) q <= (q == 4\'d9) ? 4\'d0 : (q + 4\'d1);',
+        '  end',
+        'endmodule',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const lintWasm = await tools.get('rtl_lint').execute({ files: [goodRtlRel], top: 'mod10_cnt' });
+    assert.equal(lintWasm.ok, true, `WASM rtl_lint failed: ${lintWasm.summary}`);
+    assert.equal(lintWasm.backend, 'wasm-yosys');
+
+    const synthWasm = await tools.get('yosys_synth').execute({ files: [goodRtlRel], top: 'mod10_cnt' });
+    assert.equal(synthWasm.ok, true, `WASM yosys_synth failed: ${synthWasm.summary}`);
+    assert.equal(synthWasm.backend, 'wasm-yosys');
+    assert.equal(synthWasm.latch_count, 0);
+    assert.ok(synthWasm.stats.cells_total > 0, 'WASM yosys stat parser must count cells');
+    assert.ok(synthWasm.stats.dff_count > 0, 'WASM yosys stat parser must count DFFs');
+    assert.notEqual(synthWasm.logic_depth, null, 'WASM yosys must extract logic_depth');
+
+    const simPassWasm = await tools.get('rtl_sim').execute({ files: [goodRtlRel], top: 'mod10_cnt' });
+    assert.equal(simPassWasm.ok, true, `WASM rtl_sim pass case failed: ${simPassWasm.summary}`);
+    assert.equal(simPassWasm.backend, 'wasm-yosys');
+    assert.equal(fs.existsSync(path.join(ws, '.spec2rtl', 'sim_mod10_cnt.vcd')), true, 'WASM rtl_sim must dump VCD');
+
+    const formalPassWasm = await tools.get('rtl_formal_check').execute({
+      top: 'mod10_cnt',
+      files: [goodRtlRel],
+      assertions: ["q <= 4'd9"],
+      depth: 8,
+    });
+    assert.equal(formalPassWasm.ok, true, `WASM formal proof failed: ${formalPassWasm.summary}`);
+    assert.equal(formalPassWasm.proven, true);
+    assert.equal(formalPassWasm.backend, 'wasm-yosys');
+
+    // Buggy RTL -> WASM rtl_sim must detect GOLDEN_ORACLE_MISMATCH + run WASM COI slice + formal must dump CEX VCD
+    const buggyRtlRel = 'rtl/mod10_cnt_bug.sv';
+    fs.writeFileSync(
+      path.join(ws, buggyRtlRel),
+      [
+        'module mod10_cnt (',
+        '  input wire clk,',
+        '  input wire rst_n,',
+        '  input wire en,',
+        '  output reg [3:0] q',
+        ');',
+        '  always @(posedge clk or negedge rst_n) begin',
+        '    if (!rst_n) q <= 4\'d0;',
+        '    else if (en) q <= q + 4\'d2;',
+        '  end',
+        'endmodule',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const simFailWasm = await tools.get('rtl_sim').execute({ files: [buggyRtlRel], top: 'mod10_cnt' });
+    assert.equal(simFailWasm.ok, false);
+    assert.equal(simFailWasm.backend, 'wasm-yosys');
+    assert.match(simFailWasm.summary, /GOLDEN_ORACLE_MISMATCH/);
+    assert.ok(simFailWasm.coi && Array.isArray(simFailWasm.coi.coneSignals) && simFailWasm.coi.coneSignals.includes('en'));
+
+    const formalFailWasm = await tools.get('rtl_formal_check').execute({
+      top: 'mod10_cnt',
+      files: [buggyRtlRel],
+      assertions: ["q <= 4'd9"],
+      depth: 8,
+    });
+    assert.equal(formalFailWasm.ok, false);
+    assert.equal(formalFailWasm.proven, false);
+    assert.equal(formalFailWasm.backend, 'wasm-yosys');
+    assert.ok(formalFailWasm.cex_vcd, 'WASM formal violation must save counterexample VCD from Exit.files');
+    assert.equal(fs.existsSync(path.join(ws, formalFailWasm.cex_vcd)), true);
+
+    // 41.3 ChatGPT OAuth embedded URL / scheme-less parsing, Container loopback bridge, Docker & UI invariants
+    assert.deepEqual(
+      parseChatGptCallbackInput('This site cannot be reached: http://localhost:1455/auth/callback?code=syn_prose_1&state=st_abc123 — try again', 'st_abc123'),
+      { code: 'syn_prose_1', state: 'st_abc123' }
+    );
+    assert.deepEqual(
+      parseChatGptCallbackInput('localhost:1455/auth/callback?code=syn_noproto_2&state=st_xyz789', 'st_xyz789'),
+      { code: 'syn_noproto_2', state: 'st_xyz789' }
+    );
+
+    delete process.env.SPEC2RTL_OAUTH_BIND_HOST;
+    const containerNoBind = createChatGptOAuthManager({ isContainer: true, persist: false, callbackPorts: [0] });
+    const flowNoBind = await containerNoBind.startBrowserFlow();
+    assert.equal(flowNoBind.portBound, false);
+    containerNoBind.dispose();
+
+    const containerWithBind = createChatGptOAuthManager({
+      isContainer: true,
+      callbackBindHost: '127.0.0.1',
+      persist: false,
+      callbackPorts: [0],
+    });
+    const flowWithBind = await containerWithBind.startBrowserFlow();
+    assert.equal(flowWithBind.portBound, true, 'Container with explicit callbackBindHost must bind loopback callback server');
+    containerWithBind.dispose();
+
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const dockerfile = fs.readFileSync(path.join(pkgRoot, 'Dockerfile'), 'utf8');
+    assert.match(dockerfile, /python3-pypdf/);
+    assert.match(dockerfile, /npm install --omit=dev/);
+    assert.match(dockerfile, /EXPOSE 3080 1455/);
+
+    const compose = fs.readFileSync(path.join(pkgRoot, 'docker-compose.yml'), 'utf8');
+    assert.match(compose, /127\.0\.0\.1:\$\{SPEC2RTL_OAUTH_PORT:-1455\}:1455/);
+    assert.match(compose, /SPEC2RTL_OAUTH_BIND_HOST/);
+    assert.match(compose, /init:\s*true/);
+
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    assert.match(clientSrc, /data-rtl-cgpt-refresh-btn/);
+    assert.match(clientSrc, /data-rtl-tl-rows/);
+    assert.match(clientSrc, /\.rtl-tl-rows\s*\{[^}]*overflow-y:\s*auto/);
+  } finally {
+    if (prevForceWasm === undefined) delete process.env.SPEC2RTL_FORCE_WASM_EDA;
+    else process.env.SPEC2RTL_FORCE_WASM_EDA = prevForceWasm;
+    if (prevOauthBind === undefined) delete process.env.SPEC2RTL_OAUTH_BIND_HOST;
+    else process.env.SPEC2RTL_OAUTH_BIND_HOST = prevOauthBind;
+    resetEdaToolCache();
+    try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('42. Ungrouped & No-Workspace Session Workflow Isolation: persisted DSH session buckets, ::no-workspace sentinel, deleted temp cwd & header jump sync', async () => {
+  const baseTmp = makeTmpDir('rtl-ungrouped-t42-');
+  const prevWatch = process.env.SPEC2RTL_WATCH_CWD;
+  try {
+    const activeWs = path.join(baseTmp, 'de_thi_cuoi_ki');
+    const ungroupedEcdsaWs = path.join(baseTmp, 'eval_nist', 'fips186_ecdsa', 'workspace');
+    const deletedEvalWs = path.join(baseTmp, 'temp_deleted_eval');
+    const randomOutsideDir = path.join(baseTmp, 'random_unlisted_dir');
+    const fakeSessionsRoot = path.join(baseTmp, '.dsh-sessions');
+    const unmaterializedNoWs = path.join(baseTmp, '.dsh', 'no-workspace', 's-unmaterialized-42');
+
+    fs.mkdirSync(activeWs, { recursive: true });
+    fs.mkdirSync(ungroupedEcdsaWs, { recursive: true });
+    fs.mkdirSync(randomOutsideDir, { recursive: true });
+    fs.mkdirSync(fakeSessionsRoot, { recursive: true });
+    fs.writeFileSync(path.join(ungroupedEcdsaWs, 'ecdsa_core.sv'), 'module ecdsa_core; endmodule\n', 'utf8');
+    fs.writeFileSync(path.join(randomOutsideDir, 'secret.txt'), 'forbidden\n', 'utf8');
+
+    // Active workspace has 10 verified subfunctions (10/10)
+    ensureSpec2RtlDir(activeWs);
+    const activeState = loadState(activeWs);
+    activeState.phase = PHASES.COMPLETED;
+    activeState.top_module = 'mod_9';
+    activeState.subfunctions = Array.from({ length: 10 }, (_, idx) => ({
+      ...createSubfunctionEntry(`mod_${idx}`, []),
+      pseudocode_verified: true,
+      python_verified: true,
+      lint_clean: true,
+      sv_verified: true,
+      synth_clean: true,
+      latch_count: 0,
+    }));
+    saveState(activeWs, activeState);
+
+    // Ungrouped ECDSA workspace has 3 verified subfunctions (3/3) and a persisted DSH session bucket (NOT in workspaceRegistry!)
+    ensureSpec2RtlDir(ungroupedEcdsaWs);
+    const ecdsaState = loadState(ungroupedEcdsaWs);
+    ecdsaState.phase = PHASES.COMPLETED;
+    ecdsaState.top_module = 'ecdsa_top';
+    ecdsaState.subfunctions = ['mod_mul', 'point_add', 'ecdsa_top'].map((n) => ({
+      ...createSubfunctionEntry(n, []),
+      pseudocode_verified: true,
+      python_verified: true,
+      lint_clean: true,
+      sv_verified: true,
+      synth_clean: true,
+      latch_count: 0,
+    }));
+    saveState(ungroupedEcdsaWs, ecdsaState);
+
+    // Create persisted DSH session buckets for both ungroupedEcdsaWs and deletedEvalWs (deletedEvalWs does NOT exist on disk)
+    fs.mkdirSync(path.join(fakeSessionsRoot, dshSessionProjectKey(path.resolve(ungroupedEcdsaWs))), { recursive: true });
+    fs.mkdirSync(path.join(fakeSessionsRoot, dshSessionProjectKey(path.resolve(deletedEvalWs))), { recursive: true });
+
+    const routes = new Map();
+    const fakeCtx = {
+      get(name) {
+        if (name === 'workingDirectory') return { defaultDirectory: activeWs, get: () => activeWs, ensure: async () => activeWs };
+        if (name === 'workspaceRegistry') return { list: () => [{ path: activeWs, title: 'de_thi_cuoi_ki' }] };
+        return undefined;
+      },
+      inject(deps, cb) {
+        if (deps.includes('webServer')) cb({ webServer: { register(r) { routes.set(r.path, r); } } });
+      },
+      on() {},
+    };
+
+    process.env.SPEC2RTL_WATCH_CWD = activeWs;
+    applyRtlHost(fakeCtx, { watchWorkspace: activeWs, dshSessionsDir: fakeSessionsRoot, decisionDriver: 'local' });
+
+    const callGet = async (routePath, query = '') => {
+      let status = 0;
+      let raw = '';
+      await routes.get(routePath).handler(
+        { method: 'GET', url: `${routePath}${query}` },
+        { writeHead(s) { status = s; }, end(b) { raw += b || ''; } },
+        { principal: { kind: 'owner' } }
+      );
+      return { status, body: JSON.parse(raw) };
+    };
+
+    // 42.1 Ungrouped ECDSA session resolves to its OWN 3/3 workspace (never hijacked by activeWs 10/10) + allows /file preview
+    const ecdsaSnap = await callGet('/api/rtl-studio/snapshot', `?cwd=${encodeURIComponent(ungroupedEcdsaWs)}`);
+    assert.equal(ecdsaSnap.status, 200);
+    assert.equal(path.resolve(ecdsaSnap.body.workspace), path.resolve(ungroupedEcdsaWs));
+    assert.equal(ecdsaSnap.body.kitchen.summary.totalModules, 3);
+    assert.equal(ecdsaSnap.body.kitchen.summary.doneModules, 3);
+
+    const ecdsaFile = await callGet('/api/rtl-studio/file', `?cwd=${encodeURIComponent(ungroupedEcdsaWs)}&path=ecdsa_core.sv`);
+    assert.equal(ecdsaFile.status, 200);
+    assert.equal(ecdsaFile.body.ok, true);
+
+    // 42.2 ::no-workspace sentinel and unmaterialized ~/.dsh/no-workspace/s-* return isolated 0/0 no-workspace snapshot (never activeWs 10/10) and create 0 dirs
+    const sentinelSnap = await callGet('/api/rtl-studio/snapshot', '?cwd=%3A%3Ano-workspace');
+    assert.equal(sentinelSnap.status, 200);
+    assert.equal(sentinelSnap.body.isNoWorkspace, true);
+    assert.equal(sentinelSnap.body.kitchen.summary.totalModules, 0);
+
+    const unmatSnap = await callGet('/api/rtl-studio/snapshot', `?cwd=${encodeURIComponent(unmaterializedNoWs)}`);
+    assert.equal(unmatSnap.status, 200);
+    assert.equal(unmatSnap.body.isNoWorkspace, true);
+    assert.equal(path.resolve(unmatSnap.body.workspace), path.resolve(unmaterializedNoWs));
+    assert.equal(unmatSnap.body.kitchen.summary.totalModules, 0);
+    assert.equal(fs.existsSync(unmaterializedNoWs), false, 'Snapshot on unmaterialized no-workspace must not create directories on disk');
+
+    // 42.3 Deleted ungrouped temp eval dir still resolves to itself (0/0) instead of hijacking activeWs 10/10
+    const delSnap = await callGet('/api/rtl-studio/snapshot', `?cwd=${encodeURIComponent(deletedEvalWs)}`);
+    assert.equal(delSnap.status, 200);
+    assert.equal(path.resolve(delSnap.body.workspace), path.resolve(deletedEvalWs));
+    assert.equal(delSnap.body.kitchen.summary.totalModules, 0);
+
+    // 42.4 Arbitrary unlisted host directory WITHOUT a DSH session bucket is STILL blocked with HTTP 403
+    const badFile = await callGet('/api/rtl-studio/file', `?cwd=${encodeURIComponent(randomOutsideDir)}&path=secret.txt`);
+    assert.equal(badFile.status, 403);
+    assert.equal(badFile.body.ok, false);
+
+    // 42.5 Client bundle compiles cleanly and wires session-scoped header jump + uiSession subscription
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    new Function(clientSrc);
+    assert.match(clientSrc, /openWorkflowForSession/);
+    assert.match(clientSrc, /NO_WORKSPACE_SENTINEL/);
+    assert.match(clientSrc, /uiSession/);
+  } finally {
+    if (prevWatch === undefined) delete process.env.SPEC2RTL_WATCH_CWD;
+    else process.env.SPEC2RTL_WATCH_CWD = prevWatch;
+    try { fs.rmSync(baseTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('43. Canonical Verdict Engine, Dead-Session Non-Spinning, Session Ownership /verdicts & Humanized Timeline', async () => {
+  const baseTmp = makeTmpDir('rtl-redesign-t43-');
+  const prevWatch = process.env.SPEC2RTL_WATCH_CWD;
+  try {
+    const failedWs = path.join(baseTmp, 'ecdsa_m00_failed');
+    const passedWs = path.join(baseTmp, 'hmac_passed');
+    const idleWs = path.join(baseTmp, 'fresh_idle');
+    fs.mkdirSync(failedWs, { recursive: true });
+    fs.mkdirSync(passedWs, { recursive: true });
+    fs.mkdirSync(idleWs, { recursive: true });
+
+    // 43.1 Failed dead session (phase=coding, 0/3 done, consecutive_failures=3, hasActiveAgent=false)
+    ensureSpec2RtlDir(failedWs);
+    const failedState = loadState(failedWs);
+    failedState.phase = PHASES.CODING;
+    failedState.contract_locked = true;
+    failedState.top_module = 'ecdsa_top';
+    failedState.active_subfunction = 'mod_mul';
+    failedState.artifacts = {
+      ingested_ready: true,
+      summaries_ready: true,
+      plan_ready: true,
+      dictionary_ready: true,
+      dictionary_verified: true,
+    };
+    failedState.reflection = {
+      ...failedState.reflection,
+      consecutive_failures: 3,
+      last_error_summary: 'rtl_sim mismatch on mod_mul at cycle 14',
+    };
+    failedState.subfunctions = ['mod_mul', 'point_add', 'ecdsa_top'].map((n, idx) => ({
+      ...createSubfunctionEntry(n, { wave: idx === 2 ? 1 : 0, calls: idx === 2 ? ['mod_mul', 'point_add'] : [] }),
+      pseudocode_drafted: true,
+      pseudocode_verified: true,
+      python_verified: true,
+      vectors_count: 16,
+      sv_path: idx === 0 ? 'rtl/mod_mul.sv' : null,
+      local_retries: idx === 0 ? 3 : 0,
+    }));
+    failedState.owner_session_id = 'session-ecdsa-owner';
+    failedState.session_ids = ['session-ecdsa-owner'];
+    saveState(failedWs, failedState);
+
+    const failVerdict = computeWorkflowVerdict(failedState, { hasActiveAgent: false });
+    assert.equal(failVerdict.verdict, 'fail');
+    assert.equal(failVerdict.dotState, 'error');
+    assert.equal(failVerdict.shortBadge, 'FAIL · 0/3');
+    assert.match(failVerdict.reason, /mod_mul/);
+
+    const failGraph = buildKitchenWorkflow(failedWs, {
+      state: failedState,
+      activity: {
+        hasActiveAgent: false,
+        stations: {
+          block_eda_gates: { status: 'running', updatedAt: new Date().toISOString(), toolCalls: [{ callId: 'c1', tool: 'rtl_sim', status: 'running' }] },
+        },
+      },
+    });
+    assert.equal(failGraph.verdict.verdict, 'fail');
+    assert.equal(failGraph.nodes.some((n) => n.status === 'running'), false, 'Dead failed session must have 0 spinning blueprint nodes');
+    assert.equal(failGraph.pipeline.stages.some((s) => s.status === 'running'), false, 'Dead failed session must have 0 spinning stages');
+    assert.equal(failGraph.moduleDag.nodes.some((n) => n.status === 'running'), false, 'Dead failed session must have 0 spinning module nodes');
+    assert.equal(failGraph.pipeline.stages.find((s) => s.id === 'coding')?.status, 'error');
+    assert.equal(failGraph.moduleDag.nodes.find((n) => n.moduleName === 'mod_mul')?.status, 'error');
+    assert.match(failGraph.pipeline.activeAction, /^FAIL ·/);
+
+    // 43.2 Passed session with stale reflection.awaiting_human=true must STILL report PASS, 2A=done, C4!=warning
+    ensureSpec2RtlDir(passedWs);
+    const passState = loadState(passedWs);
+    passState.phase = PHASES.COMPLETED;
+    passState.contract_locked = true;
+    passState.top_module = 'hmac_top';
+    passState.hls = { hls_verified: true };
+    passState.artifacts = {
+      ingested_ready: true,
+      summaries_ready: true,
+      plan_ready: true,
+      dictionary_ready: true,
+      dictionary_verified: true,
+    };
+    passState.reflection = {
+      ...passState.reflection,
+      awaiting_human: true,
+      last_error_summary: 'stale earlier retry error',
+    };
+    passState.subfunctions = ['sha256_core', 'hmac_top'].map((n, idx) => ({
+      ...createSubfunctionEntry(n, { wave: idx, calls: idx === 1 ? ['sha256_core'] : [] }),
+      pseudocode_drafted: true,
+      pseudocode_verified: true,
+      python_verified: true,
+      lint_clean: true,
+      sv_verified: true,
+      synth_clean: true,
+      latch_count: 0,
+      cells_total: 420,
+      dff_count: 64,
+    }));
+    saveState(passedWs, passState);
+    fs.writeFileSync(
+      path.join(passedWs, '.spec2rtl', USAGE_FILE),
+      JSON.stringify({ sessionId: 'session-hmac-owner', isSubagent: false, model: 'deepseek-chat', totalTokens: 100 }) + '\n',
+      'utf8'
+    );
+
+    const passGraph = buildKitchenWorkflow(passedWs, {
+      state: passState,
+      activity: { hasActiveAgent: false, stations: { block_wave_sched: { status: 'warning', toolCalls: [] } } },
+    });
+    assert.equal(passGraph.verdict.verdict, 'pass');
+    assert.equal(passGraph.verdict.shortBadge, 'PASS · 2/2');
+    assert.equal(passGraph.pipeline.stages.find((s) => s.id === 'wave')?.status, 'done', '2A. Wave & Guard must remain done when waveReady');
+    assert.notEqual(passGraph.nodes.find((n) => n.id === 'block_choice_4')?.status, 'warning', 'Stale awaiting_human must not warn after PASS');
+    assert.match(passGraph.pipeline.stages.find((s) => s.id === 'reflection')?.label || '', /Standby/);
+
+    // 43.3 Idle verdict on fresh workspace
+    const idleVerdict = computeWorkflowVerdict(loadState(idleWs), { hasActiveAgent: false, isNoWorkspace: true });
+    assert.equal(idleVerdict.verdict, 'idle');
+    assert.equal(idleVerdict.shortBadge, 'Chat only');
+
+    // 43.4 POST /api/rtl-studio/verdicts detects owner vs sharedFromOtherSession in multi-session workspaces
+    const routes = new Map();
+    const fakeCtx = {
+      get(name) {
+        if (name === 'workingDirectory') return { defaultDirectory: passedWs, get: () => passedWs, ensure: async () => passedWs };
+        if (name === 'workspaceRegistry') {
+          return {
+            list: () => [
+              { path: failedWs, title: 'ecdsa_m00_failed' },
+              { path: passedWs, title: 'hmac_passed' },
+              { path: idleWs, title: 'fresh_idle' },
+            ],
+          };
+        }
+        return undefined;
+      },
+      inject(deps, cb) {
+        if (deps.includes('webServer')) cb({ webServer: { register(r) { routes.set(r.path, r); } } });
+      },
+      on() {},
+    };
+    process.env.SPEC2RTL_WATCH_CWD = passedWs;
+    applyRtlHost(fakeCtx, { watchWorkspace: passedWs, decisionDriver: 'local' });
+
+    const callPost = async (routePath, bodyObj) => {
+      let status = 0;
+      let raw = '';
+      const payloadBuf = Buffer.from(JSON.stringify(bodyObj), 'utf8');
+      const req = {
+        method: 'POST',
+        url: routePath,
+        async *[Symbol.asyncIterator]() { yield payloadBuf; },
+      };
+      await routes.get(routePath).handler(
+        req,
+        { writeHead(s) { status = s; }, end(b) { raw += b || ''; } },
+        { principal: { kind: 'owner' } }
+      );
+      return { status, body: JSON.parse(raw) };
+    };
+
+    const verdictsRes = await callPost('/api/rtl-studio/verdicts', {
+      sessions: [
+        { id: 'session-ecdsa-owner', cwd: failedWs, blank: false, createdAt: 1000 },
+        { id: 'session-ecdsa-chat-only', cwd: failedWs, blank: false, createdAt: 2000 },
+        { id: 'session-hmac-owner', cwd: passedWs, blank: false, createdAt: 1000 },
+        { id: 'session-hmac-bystander', cwd: passedWs, blank: false, createdAt: 2000 },
+        { id: 'session-blank-new', cwd: passedWs, blank: true, createdAt: 3000 },
+        { id: 'session-no-ws', cwd: '', blank: false, createdAt: 3000 },
+      ],
+    });
+    assert.equal(verdictsRes.status, 200);
+    assert.equal(verdictsRes.body.ok, true);
+    assert.equal(verdictsRes.body.bySessionId['session-ecdsa-owner'].verdict, 'fail');
+    assert.equal(verdictsRes.body.bySessionId['session-ecdsa-chat-only'].verdict, 'other_session');
+    assert.equal(verdictsRes.body.bySessionId['session-ecdsa-chat-only'].sharedFromOtherSession, true);
+    assert.equal(verdictsRes.body.bySessionId['session-ecdsa-chat-only'].ownerSessionId, 'session-ecdsa-owner');
+    assert.equal(verdictsRes.body.bySessionId['session-hmac-owner'].verdict, 'pass');
+    assert.equal(verdictsRes.body.bySessionId['session-hmac-bystander'].verdict, 'other_session');
+    assert.equal(verdictsRes.body.bySessionId['session-hmac-bystander'].ownerSessionId, 'session-hmac-owner');
+    assert.equal(verdictsRes.body.bySessionId['session-blank-new'].verdict, 'idle');
+    assert.equal(verdictsRes.body.bySessionId['session-no-ws'].verdict, 'idle');
+
+    // 43.5 Timeline strips raw {"path":"C:\\..."} JSON, XML tags (incl. truncated </p...), keeps monotonic non-negative offsets, and scales relDurationPct
+    const cleanedSample = cleanTimelineText(
+      '.spec2rtl/plan.json → {"path":"C:\\\\QuanNewData\\\\Harness\\\\eval_runs\\\\hmac\\\\workspace\\\\.spec2rtl\\\\plan.json"}',
+      'C:\\QuanNewData\\Harness\\eval_runs\\hmac\\workspace'
+    );
+    assert.doesNotMatch(cleanedSample.text, /\{"path":/);
+    assert.equal(cleanedSample.fileChip, 'plan.json');
+    assert.equal(cleanedSample.fileFullPath, 'C:\\QuanNewData\\Harness\\eval_runs\\hmac\\workspace\\.spec2rtl\\plan.json');
+    const cleanedXml = cleanTimelineText(
+      '.spec2rtl/golden/hmac_sha256_top_vectors.json → <path>.spec2rtl/golden/hmac_sha256_top_vectors.json</p...'
+    );
+    assert.doesNotMatch(cleanedXml.text, /<path>|<\/p/);
+    assert.equal(cleanedXml.fileChip, 'hmac_sha256_top_vectors.json');
+
+    const baseT = Date.parse('2026-12-04T15:00:00.000Z');
+    const tl = buildExecutionTimeline({
+      cwd: 'C:\\QuanNewData\\Harness\\eval_runs\\hmac\\workspace',
+      state: passState,
+      hasActiveAgent: false,
+      activity: {
+        hasActiveAgent: false,
+        stations: {
+          block_decompose: {
+            toolCalls: [
+              {
+                callId: 't2',
+                tool: 'write',
+                label: 'write',
+                argsSummary: '.spec2rtl/plan.json',
+                resultSummary: '{"path":"C:\\\\QuanNewData\\\\Harness\\\\eval_runs\\\\hmac\\\\workspace\\\\.spec2rtl\\\\plan.json"}',
+                status: 'done',
+                startedAt: baseT + 4000,
+                durationMs: 14,
+              },
+              {
+                callId: 't1',
+                tool: 'spec_ingest',
+                label: 'spec_ingest',
+                argsSummary: 'SPEC.pdf',
+                resultSummary: 'Extracted 16 sections',
+                status: 'done',
+                startedAt: baseT,
+                durationMs: 2150,
+              },
+            ],
+          },
+        },
+      },
+      decisionsTail: [
+        { decisionId: 'd1', kind: 'D1_subfunction_profile', choice: 'pipeline_datapath', driver: 'openrouter', confidence: 0.94, latencyMs: 520, ts: new Date(baseT + 2500).toISOString() },
+      ],
+    });
+    assert.equal(tl.entries.length, 3);
+    assert.equal(tl.entries[0].offsetMs, 0);
+    assert.ok(tl.entries.every((e, i) => e.offsetMs >= 0 && (i === 0 || e.offsetMs >= tl.entries[i - 1].offsetMs)), 'Timeline offsets must be monotonic and non-negative');
+    assert.equal(tl.entries.some((e) => /\{"path":/.test(e.cleanSubtitle || '')), false, 'Timeline must never leak raw JSON path blobs');
+    assert.equal(tl.summary.maxStepDurationMs, 2150);
+    assert.equal(tl.entries[0].relDurationPct, 100);
+    assert.ok(tl.entries[2].relDurationPct < 20 && tl.entries[2].relDurationPct >= 8, '14ms step must have a short proportional bar relative to 2150ms max');
+
+    // 43.6 Client structural markers & syntax validation
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    new Function(clientSrc);
+    assert.match(clientSrc, /HoverCard/);
+    assert.match(clientSrc, /data-rtl-session-select/);
+    assert.match(clientSrc, /data-rtl-status-legend/);
+    assert.match(clientSrc, /data-rtl-verdict-pill/);
+    assert.match(clientSrc, /\/api\/rtl-studio\/verdicts/);
+    assert.match(clientSrc, /sidebar\.session\.row\.hover/);
+  } finally {
+    if (prevWatch === undefined) delete process.env.SPEC2RTL_WATCH_CWD;
+    else process.env.SPEC2RTL_WATCH_CWD = prevWatch;
+    try { fs.rmSync(baseTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('44. CRUD File Chips: basename.ext display, exact fullPath resolution, office/RTL coverage & Timeline/Inspector integration', async () => {
+  const ws = 'C:\\QuanNewData\\Harness\\demo_crud_ws';
+
+  // 44.1 CRUD classification across read, create, update, delete (tools + shell)
+  assert.equal(classifyCrudOp('read_file', { path: 'docs/datasheet.docx' }), 'read');
+  assert.equal(classifyCrudOp('spec_ingest', { spec_path: 'NIST.FIPS.198-1.pdf' }), 'read');
+  assert.equal(classifyCrudOp('write_file', { path: 'rtl/alu.sv' }), 'create');
+  assert.equal(classifyCrudOp('edit_file', { file_path: 'rtl/alu.sv' }), 'update');
+  assert.equal(classifyCrudOp('delete_file', { path: 'tmp/old_tb.sv' }), 'delete');
+  assert.equal(classifyCrudOp('bash', { command: 'rm -f rtl/stale_module.sv' }), 'delete');
+  assert.equal(classifyCrudOp('bash', { command: 'cat docs/register_map.xlsx' }), 'read');
+
+  // 44.2 Exact full-path extraction returns ONLY basename+ext in `name` and exact resolved path in `fullPath`
+  const readDocx = extractToolFilePaths('read_file', { path: 'docs/register_spec.docx' }, ws);
+  assert.equal(readDocx.length, 1);
+  assert.equal(readDocx[0].name, 'register_spec.docx');
+  assert.equal(readDocx[0].fullPath, 'C:\\QuanNewData\\Harness\\demo_crud_ws\\docs\\register_spec.docx');
+  assert.equal(readDocx[0].ext, '.docx');
+  assert.equal(readDocx[0].crudOp, 'read');
+
+  const delCmd = extractToolFilePaths('bash', { command: 'rm -f rtl/obsolete_core.sv tb/tb_old.sv' }, ws);
+  assert.equal(delCmd.length, 2);
+  assert.equal(delCmd[0].name, 'obsolete_core.sv');
+  assert.equal(delCmd[0].fullPath, 'C:\\QuanNewData\\Harness\\demo_crud_ws\\rtl\\obsolete_core.sv');
+  assert.equal(delCmd[0].crudOp, 'delete');
+  assert.equal(delCmd[1].name, 'tb_old.sv');
+
+  const patchTargets = extractToolFilePaths(
+    'apply_patch',
+    { patch: '*** Update File: rtl/hmac_top.sv\n@@\n*** Delete File: rtl/unused.sv\n' },
+    ws
+  );
+  assert.equal(patchTargets.length, 2);
+  assert.equal(patchTargets[0].name, 'hmac_top.sv');
+  assert.equal(patchTargets[0].crudOp, 'update');
+  assert.equal(patchTargets[1].name, 'unused.sv');
+  assert.equal(patchTargets[1].crudOp, 'delete');
+
+  // 44.3 Timeline attaches `fileTargets` for BOTH live structured toolCalls and legacy kitchen_activity entries
+  const baseT = Date.parse('2026-12-05T02:00:00.000Z');
+  const tl = buildExecutionTimeline({
+    cwd: ws,
+    state: {},
+    hasActiveAgent: false,
+    activity: {
+      hasActiveAgent: false,
+      stations: {
+        block_ingest: {
+          toolCalls: [
+            {
+              callId: 'c-read',
+              tool: 'read_file',
+              argsSummary: 'docs/arch_slides.pptx',
+              crudOp: 'read',
+              fileTargets: [{ name: 'arch_slides.pptx', fullPath: `${ws}\\docs\\arch_slides.pptx`, ext: '.pptx', crudOp: 'read' }],
+              status: 'done',
+              startedAt: baseT,
+              durationMs: 12,
+            },
+            {
+              callId: 'c-legacy-write',
+              tool: 'write',
+              argsSummary: '.spec2rtl/info_dictionary.json',
+              resultSummary: 'Done',
+              status: 'done',
+              startedAt: baseT + 1000,
+              durationMs: 18,
+            },
+            {
+              callId: 'c-edit',
+              tool: 'edit_file',
+              argsSummary: 'rtl/top.sv',
+              crudOp: 'update',
+              fileTargets: [{ name: 'top.sv', fullPath: `${ws}\\rtl\\top.sv`, ext: '.sv', crudOp: 'update' }],
+              status: 'done',
+              startedAt: baseT + 2000,
+              durationMs: 25,
+            },
+            {
+              callId: 'c-delete',
+              tool: 'delete_file',
+              argsSummary: 'rtl/draft.sv',
+              crudOp: 'delete',
+              fileTargets: [{ name: 'draft.sv', fullPath: `${ws}\\rtl\\draft.sv`, ext: '.sv', crudOp: 'delete' }],
+              status: 'done',
+              startedAt: baseT + 3000,
+              durationMs: 8,
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.equal(tl.entries.length, 4);
+  assert.equal(tl.entries[0].fileChip, 'arch_slides.pptx');
+  assert.equal(tl.entries[0].fileFullPath, `${ws}\\docs\\arch_slides.pptx`);
+  assert.equal(tl.entries[0].crudOp, 'read');
+  assert.equal(tl.entries[1].fileChip, 'info_dictionary.json', 'Legacy entry must strip folder prefix and show filename.ext only');
+  assert.equal(tl.entries[1].fileFullPath, `${ws}\\.spec2rtl\\info_dictionary.json`);
+  assert.equal(tl.entries[1].crudOp, 'create');
+  assert.equal(tl.entries[2].fileChip, 'top.sv');
+  assert.equal(tl.entries[2].crudOp, 'update');
+  assert.equal(tl.entries[3].fileChip, 'draft.sv');
+  assert.equal(tl.entries[3].crudOp, 'delete');
+
+  // 44.4 Client renders basename chip + HoverCard full-path copy markers
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+  assert.match(clientSrc, /data-rtl-file-chip/);
+  assert.match(clientSrc, /data-rtl-file-fullpath/);
+  assert.match(clientSrc, /data-rtl-file-hovercard/);
+  assert.match(clientSrc, /Copy full path/);
+});
+
+test('45. Settings Global Docs (Knowledge Base): upload + auto-parse + cross-workspace RAG + HTTP routes + Dockerfile markitdown', async () => {
+  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spec2rtl-gdocs-t45-'));
+  const gdocsDir = path.join(baseTmp, 'global_docs');
+  const emptyWs = path.join(baseTmp, 'empty_workspace');
+  fs.mkdirSync(emptyWs, { recursive: true });
+  const prevGdocsDir = process.env.SPEC2RTL_GLOBAL_DOCS_DIR;
+  process.env.SPEC2RTL_GLOBAL_DOCS_DIR = gdocsDir;
+  try {
+    // 45.1 Upload & auto-parse Markdown specification with register table
+    const sampleMd = [
+      '# QuantumBus X999 Protocol Spec',
+      'Custom low-latency serial bus with 12-bit framing and parity protection.',
+      '',
+      '## Register Map',
+      '| Offset | Name | Width | Access |',
+      '| --- | --- | --- | --- |',
+      '| 0x00 | QBUS_CTRL | 8 | RW |',
+      '| 0x04 | QBUS_STAT | 8 | RO |',
+      '',
+      '## Timing Requirements',
+      'All synchronous outputs update on rising edge of `clk` with active-low `rst_n` and 1-cycle latency.',
+    ].join('\n');
+    const up = await uploadAndParseGlobalDoc({
+      filename: 'quantumbus_x999_spec.md',
+      contentBase64: Buffer.from(sampleMd, 'utf8').toString('base64'),
+    });
+    assert.equal(up.ok, true);
+    assert.equal(up.doc.status, 'indexed');
+    assert.equal(up.doc.filename, 'quantumbus_x999_spec.md');
+    assert.equal(up.doc.engine, 'text');
+    assert.ok(up.doc.sectionCount >= 2, 'Expected >= 2 parsed sections');
+    assert.ok(up.doc.tableCount >= 1, 'Expected >= 1 parsed Markdown table');
+    assert.ok(up.doc.chunkCount >= 1, 'Expected >= 1 searchable RAG chunks');
+    assert.equal(fs.existsSync(up.doc.sourcePath), true);
+    assert.equal(fs.existsSync(up.doc.parsedPath), true);
+
+    // 45.2 Cross-workspace RAG retrieves uploaded Global Doc from an unrelated empty workspace + formats exact Source path
+    const ragRes = await retrieveHardwarePatterns('QuantumBus X999 QBUS_CTRL register map', {
+      cwd: emptyWs,
+      targetFlow: 'native_sv',
+      limit: 2,
+    });
+    assert.equal(ragRes.ok, true);
+    const hit = ragRes.patterns.find((p) => p.isGlobalDoc && p.filename === 'quantumbus_x999_spec.md');
+    assert.ok(hit, 'Expected retrieveHardwarePatterns to surface uploaded Global Doc across workspaces');
+    assert.equal(hit.sourcePath, up.doc.sourcePath);
+    const ragBlock = formatRagContextBlock([hit]);
+    assert.match(ragBlock, /Source: .*quantumbus_x999_spec\.md/);
+
+    // 45.3 Preview, Re-parse & Host HTTP Routes end-to-end
+    const prev = readGlobalDocPreview(up.doc.id);
+    assert.equal(prev.ok, true);
+    assert.match(prev.markdown, /QBUS_CTRL/);
+    const rep = await reparseGlobalDoc(up.doc.id);
+    assert.equal(rep.ok, true);
+    assert.equal(rep.doc.status, 'indexed');
+
+    const routes = new Map();
+    const fakeCtx = {
+      get(name) {
+        if (name === 'workingDirectory') return { defaultDirectory: emptyWs, get: () => emptyWs, ensure: async () => emptyWs };
+        return undefined;
+      },
+      inject(deps, cb) {
+        if (deps.includes('webServer')) cb({ webServer: { register(r) { routes.set(r.path, r); } } });
+      },
+      on() { return () => {}; },
+    };
+    applyRtlHost(fakeCtx, { persistSettings: false, codeMode: 'on', decisionModel: 'off' });
+
+    const invokeRoute = async (routePath, method = 'GET', bodyObj = null, query = '') => {
+      const route = routes.get(routePath);
+      assert.ok(route, `Expected route ${routePath} to be registered`);
+      const payloadBuf = bodyObj ? Buffer.from(JSON.stringify(bodyObj), 'utf8') : null;
+      const req = {
+        method,
+        url: `${routePath}${query}`,
+        async *[Symbol.asyncIterator]() {
+          if (payloadBuf) yield payloadBuf;
+        },
+      };
+      let status = 0;
+      let raw = '';
+      const res = {
+        writeHead(s) { status = s; },
+        end(d) { raw += String(d || ''); },
+      };
+      await route.handler(req, res, { principal: { kind: 'owner' } });
+      return { status, body: JSON.parse(raw || '{}') };
+    };
+
+    const listRes = await invokeRoute('/api/rtl-studio/global-docs', 'GET');
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.body.ok, true);
+    assert.equal(listRes.body.docs.length, 1);
+
+    const upHttp = await invokeRoute('/api/rtl-studio/global-docs/upload', 'POST', {
+      filename: 'spi_helper.sv',
+      contentBase64: Buffer.from('module spi_helper(input logic clk); endmodule\n', 'utf8').toString('base64'),
+    });
+    assert.equal(upHttp.status, 200);
+    assert.equal(upHttp.body.doc.engine, 'rtl');
+    assert.equal(upHttp.body.docs.length, 2);
+
+    const prevHttp = await invokeRoute('/api/rtl-studio/global-docs/preview', 'GET', null, `?id=${encodeURIComponent(upHttp.body.doc.id)}`);
+    assert.equal(prevHttp.status, 200);
+    assert.match(prevHttp.body.markdown, /module spi_helper/);
+
+    // 45.3b NotebookLM-mini ON/OFF toggle excludes disabled source from RAG without deleting it
+    const togOff = await invokeRoute('/api/rtl-studio/global-docs/toggle', 'POST', { id: up.doc.id, enabled: false });
+    assert.equal(togOff.status, 200);
+    assert.equal(togOff.body.docs.find((d) => d.id === up.doc.id)?.enabled, false);
+    const ragDisabled = await retrieveHardwarePatterns('QuantumBus X999 QBUS_CTRL register map', {
+      cwd: emptyWs,
+      targetFlow: 'native_sv',
+      limit: 2,
+    });
+    assert.equal(
+      ragDisabled.patterns.some((p) => p.isGlobalDoc && p.filename === 'quantumbus_x999_spec.md'),
+      false,
+      'Disabled Global Doc must be excluded from RAG retrieval'
+    );
+    const togOn = toggleGlobalDoc(up.doc.id, true);
+    assert.equal(togOn.ok, true);
+    assert.equal(togOn.doc.enabled, true);
+    const ragReenabled = await retrieveHardwarePatterns('QuantumBus X999 QBUS_CTRL register map', {
+      cwd: emptyWs,
+      targetFlow: 'native_sv',
+      limit: 2,
+    });
+    assert.equal(
+      ragReenabled.patterns.some((p) => p.isGlobalDoc && p.filename === 'quantumbus_x999_spec.md'),
+      true,
+      'Re-enabled Global Doc must immediately reappear in RAG retrieval'
+    );
+
+    const delHttp = await invokeRoute('/api/rtl-studio/global-docs/delete', 'POST', { id: upHttp.body.doc.id });
+    assert.equal(delHttp.status, 200);
+    assert.equal(delHttp.body.docs.length, 1);
+
+    const delDirect = deleteGlobalDoc(up.doc.id);
+    assert.equal(delDirect.ok, true);
+    assert.equal(listGlobalDocs().docs.length, 0);
+
+    // 45.4 Dockerfile & dedicated Settings tab UI structural invariants
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const dockerfile = fs.readFileSync(path.join(pkgRoot, 'Dockerfile'), 'utf8');
+    assert.match(dockerfile, /markitdown\[docx,xlsx,pptx\]/);
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    new Function(clientSrc);
+    assert.match(clientSrc, /name:\s*'settings\.section',\s*id:\s*'global-docs'/);
+    assert.match(clientSrc, /data-rtl-gdoc-toggle/);
+    assert.match(clientSrc, /data-rtl-gdocs-input/);
+    assert.match(clientSrc, /\/api\/rtl-studio\/global-docs\/toggle/);
+  } finally {
+    if (prevGdocsDir === undefined) delete process.env.SPEC2RTL_GLOBAL_DOCS_DIR;
+    else process.env.SPEC2RTL_GLOBAL_DOCS_DIR = prevGdocsDir;
+    try { fs.rmSync(baseTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('46. Right-Side Session Panel Outputs & Artifacts collector, /api/rtl-studio/session-files route & DSH slot registration', async () => {
+  const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spec2rtl-sp-files-t46-'));
+  try {
+    ensureSpec2RtlDir(baseTmp);
+    fs.mkdirSync(path.join(baseTmp, 'rtl'), { recursive: true });
+    fs.mkdirSync(path.join(baseTmp, 'tb'), { recursive: true });
+    fs.mkdirSync(path.join(baseTmp, '.spec2rtl', 'pseudocode'), { recursive: true });
+    fs.mkdirSync(path.join(baseTmp, '.spec2rtl', 'golden'), { recursive: true });
+
+    fs.writeFileSync(path.join(baseTmp, 'rtl', 'hmac_top.sv'), 'module hmac_top(input logic clk); endmodule\n', 'utf8');
+    fs.writeFileSync(path.join(baseTmp, 'tb', 'tb_hmac_top.sv'), 'module tb_hmac_top; endmodule\n', 'utf8');
+    fs.writeFileSync(path.join(baseTmp, '.spec2rtl', 'plan.json'), JSON.stringify({ subfunctions: [{ name: 'hmac_top', wave: 0 }] }), 'utf8');
+    fs.writeFileSync(path.join(baseTmp, '.spec2rtl', 'info_dictionary.json'), JSON.stringify([{ name: 'hmac_top', inputs: [], outputs: [] }]), 'utf8');
+    fs.writeFileSync(path.join(baseTmp, '.spec2rtl', 'summaries.md'), '# Summary\n', 'utf8');
+    fs.writeFileSync(path.join(baseTmp, '.spec2rtl', 'ppa_report.json'), JSON.stringify({ top_module: 'hmac_top' }), 'utf8');
+    fs.writeFileSync(path.join(baseTmp, '.spec2rtl', 'pseudocode', 'hmac_top.md'), '# Pseudocode\n', 'utf8');
+    fs.writeFileSync(path.join(baseTmp, '.spec2rtl', 'golden', 'hmac_top_vectors.json'), '[]', 'utf8');
+
+    const st = loadState(baseTmp);
+    st.subfunctions = [{
+      ...createSubfunctionEntry('hmac_top', { wave: 0 }),
+      lint_clean: true,
+      sv_verified: true,
+      synth_clean: true,
+      latch_count: 0,
+    }];
+    saveState(baseTmp, st);
+
+    // 46.1 Direct collector separates hardware deliverables (`outputs`) from pipeline specs (`artifacts`)
+    const collected = collectSessionOutputsAndArtifacts(baseTmp);
+    assert.ok(collected.outputs.some((f) => f.name === 'hmac_top.sv' && f.statusBadge === 'PASS'));
+    assert.ok(collected.outputs.some((f) => f.name === 'tb_hmac_top.sv' && f.statusBadge === 'SIM OK'));
+    assert.ok(collected.outputs.some((f) => f.name === 'ppa_report.json'));
+    assert.ok(collected.artifacts.some((f) => f.name === 'plan.json'));
+    assert.ok(collected.artifacts.some((f) => f.name === 'info_dictionary.json'));
+    assert.ok(collected.artifacts.some((f) => f.name === 'summaries.md'));
+    assert.ok(collected.artifacts.some((f) => f.name === 'hmac_top.md'));
+    assert.ok(collected.artifacts.some((f) => f.name === 'hmac_top_vectors.json'));
+
+    // 46.2 No-workspace sentinel returns empty arrays cleanly
+    const noWsFiles = collectSessionOutputsAndArtifacts('::no-workspace');
+    assert.deepEqual(noWsFiles, { outputs: [], artifacts: [] });
+
+    // 46.3 Host route `/api/rtl-studio/session-files` serves outputs & artifacts for registered workspace
+    const routes = new Map();
+    const fakeCtx = {
+      get(name) {
+        if (name === 'workingDirectory') return { defaultDirectory: baseTmp, get: () => baseTmp, ensure: async () => baseTmp };
+        return undefined;
+      },
+      inject(deps, cb) {
+        if (deps.includes('webServer')) cb({ webServer: { register(r) { routes.set(r.path, r); } } });
+      },
+      on() { return () => {}; },
+    };
+    applyRtlHost(fakeCtx, { persistSettings: false, watchWorkspace: baseTmp, codeMode: 'on', decisionModel: 'off' });
+
+    const sfRoute = routes.get('/api/rtl-studio/session-files');
+    assert.ok(sfRoute, 'Expected /api/rtl-studio/session-files route');
+    let status = 0;
+    let raw = '';
+    await sfRoute.handler(
+      { method: 'GET', url: `/api/rtl-studio/session-files?cwd=${encodeURIComponent(baseTmp)}` },
+      { writeHead(s) { status = s; }, end(d) { raw += String(d || ''); } },
+      { principal: { kind: 'owner' } }
+    );
+    assert.equal(status, 200);
+    const body = JSON.parse(raw);
+    assert.equal(body.ok, true);
+    assert.ok(body.outputs.length >= 3);
+    assert.ok(body.artifacts.length >= 5);
+
+    // 46.4 Client registers native Session Panel `Outputs` and `Artifacts` sections
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    assert.match(clientSrc, /conversation\.session\.panel\.section/);
+    assert.match(clientSrc, /id:\s*'rtl-outputs'/);
+    assert.match(clientSrc, /id:\s*'rtl-artifacts'/);
+    assert.match(clientSrc, /\/api\/rtl-studio\/session-files/);
+  } finally {
+    try { fs.rmSync(baseTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+  }
+});
+
+test('47. 2026 SOTA Pipeline Upgrade: Adaptive Pseudocode Bypass, Co-Gen Gate, Best-Checkpoint Auto-Rollback, CEX-to-Vector & Pipeline UI', async () => {
+  const ws = makeTmpDir('rtl-sota2026-t47-');
+  const wsCombOnly = makeTmpDir('rtl-sota2026-comb-');
+  try {
+    // 47.1 Adaptive Pseudocode Bypass: 0-cycle comb_logic bypasses .md pseudocode; clocked fsm_control still requires pseudocode
+    ensureSpec2RtlDir(ws);
+    fs.mkdirSync(path.join(ws, 'rtl'), { recursive: true });
+    fs.mkdirSync(path.join(ws, 'golden'), { recursive: true });
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'summaries.md'), '# Spec Summary\nTwo modules: alu_comb (0-cycle combinational AND/XOR) and ctrl_fsm (clocked FSM calling alu_comb).\n', 'utf8');
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'plan.json'), JSON.stringify({
+      top_module: 'ctrl_fsm',
+      target_flow: 'native_sv',
+      standalone_designs: ['alu_comb', 'ctrl_fsm'],
+      subfunctions: [
+        { name: 'alu_comb', calls: [], complexity: 'simple' },
+        { name: 'ctrl_fsm', calls: [], complexity: 'complex' },
+      ],
+    }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(ws, '.spec2rtl', 'info_dictionary.json'), JSON.stringify({
+      alu_comb: {
+        inputs: [{ name: 'a', width: 4 }, { name: 'b', width: 4 }],
+        outputs: [{ name: 'y', width: 4 }],
+        clock_domain: 'combinational',
+        reset_polarity: 'none',
+        latency_cycles: 0,
+        handshake: 'none',
+        functionality: 'Pure 0-cycle combinational 4-bit bitwise AND',
+        steps: ['Compute y = a & b combinational'],
+        reference: 'SPEC.md',
+      },
+      ctrl_fsm: {
+        inputs: [{ name: 'clk', width: 1 }, { name: 'rst_n', width: 1 }, { name: 'start', width: 1 }, { name: 'a', width: 4 }, { name: 'b', width: 4 }],
+        outputs: [{ name: 'busy', width: 1 }, { name: 'done', width: 1 }, { name: 'res', width: 4 }],
+        clock_domain: 'clk',
+        reset_polarity: 'async_active_low',
+        latency_cycles: 2,
+        handshake: 'valid_ready',
+        functionality: 'Stateful FSM controller invoking alu_comb across IDLE/RUN/DONE states',
+        steps: ['Transition IDLE -> RUN -> DONE on start and latch alu_comb output'],
+        reference: 'SPEC.md',
+      },
+    }, null, 2), 'utf8');
+
+    await handleHookEvent('PostToolUse', { tool_name: 'write_file', tool_input: { file_path: '.spec2rtl/plan.json' } }, ws);
+    await handleHookEvent('PostToolUse', { tool_name: 'write_file', tool_input: { file_path: '.spec2rtl/info_dictionary.json' } }, ws);
+    const lockRes = await handleHookEvent('PostToolUse', {
+      tool_name: 'spec_verify',
+      tool_input: { target: 'contract' },
+      tool_result_data: { ok: true, mode: 'contract' },
+    }, ws);
+    assert.match(lockRes.additionalContext || '', /Adaptive Fast-Path:.*alu_comb/);
+
+    const stLocked = loadState(ws);
+    const sfComb = stLocked.subfunctions.find((s) => s.name === 'alu_comb');
+    const sfFsm = stLocked.subfunctions.find((s) => s.name === 'ctrl_fsm');
+    assert.equal(sfComb.arch_profile, 'comb_logic');
+    assert.equal(shouldBypassPseudocode(sfComb), true);
+    assert.equal(sfComb.pseudocode_bypassed, true);
+    assert.equal(sfComb.pseudocode_verified, true);
+    assert.equal(sfFsm.pseudocode_bypassed, false);
+    assert.equal(sfFsm.pseudocode_verified, false);
+    assert.equal(shouldBypassPseudocode(sfFsm), false);
+
+    // PreToolUse ALLOWS Python golden for bypassed comb_logic without .md pseudocode, DENIES fsm_control until pseudocode verified
+    const gateCombPy = evaluatePreToolGateSync(ws, {
+      tool_name: 'write_file',
+      agent_role: 'python-golden-coder',
+      tool_input: { file_path: 'golden/alu_comb.py' },
+    });
+    assert.equal(gateCombPy.decision, 'allow');
+
+    const gateFsmPy = evaluatePreToolGateSync(ws, {
+      tool_name: 'write_file',
+      agent_role: 'python-golden-coder',
+      tool_input: { file_path: 'golden/ctrl_fsm.py' },
+    });
+    assert.equal(gateFsmPy.decision, 'deny');
+    assert.match(gateFsmPy.reason, /Progressive Coding Gate \(2\.1 -> 2\.2\)/);
+
+    // Single-module comb_logic renders block_pseudo as standby `Bypassed (fast-path)` in Pipeline graph
+    ensureSpec2RtlDir(wsCombOnly);
+    const combOnlyState = {
+      ...loadState(wsCombOnly),
+      phase: PHASES.CODING,
+      contract_locked: true,
+      top_module: 'alu_comb',
+      artifacts: { ingested_ready: true, summaries_ready: true, plan_ready: true, dictionary_ready: true, dictionary_verified: true },
+      subfunctions: [{ ...createSubfunctionEntry('alu_comb'), arch_profile: 'comb_logic', pseudocode_bypassed: true, pseudocode_verified: true }],
+    };
+    const combGraph = buildKitchenWorkflow(wsCombOnly, { state: combOnlyState });
+    const pseudoNode = combGraph.nodes.find((n) => n.id === 'block_pseudo');
+    assert.equal(pseudoNode.status, 'standby');
+    assert.equal(pseudoNode.metricText, 'Bypassed (fast-path)');
+    assert.ok(pseudoNode.moduleItems[0].toolCalls.length > 0, 'Bypassed module keeps non-empty scoped toolCalls');
+
+    // 47.2 Parallel Co-Gen (`co_gen: true`): default Stage 2 Order Gate still blocks, while `co_gen: true` unlocks parallel RTL drafting
+    const denyNoCoGen = evaluatePreToolGateSync(ws, {
+      tool_name: 'subagent',
+      agent_role: 'rtl-orchestrator',
+      tool_input: { agent_preset: 'rtl-workhorse', description: 'Non-cogen premature RTL' },
+    });
+    assert.equal(denyNoCoGen.decision, 'deny');
+    assert.match(denyNoCoGen.reason, /Stage 2 Order Gate/);
+
+    const allowCoGen = evaluatePreToolGateSync(ws, {
+      tool_name: 'subagent',
+      agent_role: 'rtl-orchestrator',
+      tool_input: { agent_preset: 'rtl-workhorse', co_gen: true, description: 'Parallel Co-Gen RTL' },
+    });
+    assert.equal(allowCoGen.decision, 'allow');
+    assert.equal(loadState(ws).co_gen_active, true);
+
+    const allowRtlUnderCoGen = evaluatePreToolGateSync(ws, {
+      tool_name: 'write_file',
+      agent_role: 'rtl-workhorse',
+      tool_input: { file_path: 'rtl/alu_comb.sv' },
+    });
+    assert.equal(allowRtlUnderCoGen.decision, 'allow');
+    // Golden Oracle closure invariant: isSubfunctionVerified MUST still be false while python_verified is false!
+    assert.equal(
+      isSubfunctionVerified({ ...sfComb, lint_clean: true, sv_verified: true, synth_clean: true, latch_count: 0, python_verified: false }),
+      false
+    );
+
+    // 47.3 Best-Checkpoint Auto-Rollback: snapshot clean .sv, then auto-restore when bad edit introduces latch/regression
+    const cleanSv = 'module alu_comb(input wire [3:0] a, input wire [3:0] b, output wire [3:0] y);\n  assign y = a & b;\nendmodule\n';
+    const brokenSv = 'module alu_comb(input wire [3:0] a, input wire [3:0] b, output reg [3:0] y);\n  always @(*) if (a[0]) y = a & b;\nendmodule\n';
+    const svAbs = path.join(ws, 'rtl', 'alu_comb.sv');
+    fs.writeFileSync(svAbs, cleanSv, 'utf8');
+    await handleHookEvent('PostToolUse', { tool_name: 'write_file', tool_input: { file_path: 'rtl/alu_comb.sv' } }, ws);
+    await handleHookEvent('PostToolUse', {
+      tool_name: 'rtl_lint',
+      tool_input: { top: 'alu_comb', files: ['rtl/alu_comb.sv'] },
+      tool_result_data: { ok: true },
+    }, ws);
+    await handleHookEvent('PostToolUse', {
+      tool_name: 'yosys_synth',
+      tool_input: { top: 'alu_comb', files: ['rtl/alu_comb.sv'] },
+      tool_result_data: { ok: true, latch_count: 0, stats: { latch_count: 0, cells_total: 4, dff_count: 0 } },
+    }, ws);
+
+    const stClean = loadState(ws);
+    const sfClean = stClean.subfunctions.find((s) => s.name === 'alu_comb');
+    assert.ok(sfClean.best_checkpoint && sfClean.best_checkpoint.score >= 50, `Expected checkpoint score >= 50, got ${sfClean.best_checkpoint?.score}`);
+    assert.equal(fs.existsSync(path.join(ws, '.spec2rtl', 'checkpoints', 'alu_comb.best.sv')), true);
+
+    // Session Panel Artifacts collector includes checkpoints
+    const sessionFiles = collectSessionOutputsAndArtifacts(ws);
+    assert.ok(sessionFiles.artifacts.some((a) => a.name === 'alu_comb.best.sv' && a.category === 'checkpoint'));
+
+    // Now break RTL with an inferred latch and run failing yosys_synth -> auto-rollback restores clean .sv
+    fs.writeFileSync(svAbs, brokenSv, 'utf8');
+    await handleHookEvent('PostToolUse', { tool_name: 'write_file', tool_input: { file_path: 'rtl/alu_comb.sv' } }, ws);
+    const rbRes = await handleHookEvent('PostToolUse', {
+      tool_name: 'yosys_synth',
+      tool_input: { top: 'alu_comb', files: ['rtl/alu_comb.sv'] },
+      tool_response: 'Error: inferred latch detected ($dlatch count=2)',
+      tool_result_data: { ok: false, latch_count: 2, stats: { latch_count: 2 } },
+      is_error: false,
+    }, ws);
+    assert.match(rbRes.additionalContext || '', /Best-Checkpoint Auto-Rollback #1/);
+    assert.equal(fs.readFileSync(svAbs, 'utf8'), cleanSv, 'Broken RTL must be restored to clean best checkpoint');
+    assert.equal(fs.readFileSync(path.join(ws, '.spec2rtl', 'checkpoints', 'alu_comb.rejected.sv'), 'utf8'), brokenSv);
+    const stAfterRb = loadState(ws);
+    const sfAfterRb = stAfterRb.subfunctions.find((s) => s.name === 'alu_comb');
+    assert.equal(sfAfterRb.rollback_count, 1);
+
+    // 47.4 Formal BMC Counterexample-to-Vector & rtl_verify_all parallel Gate 4 Formal BMC
+    const tools = captureTools(ws);
+    const cexRes = await tools.get('rtl_formal_check').execute({
+      top: 'alu_comb',
+      files: ['rtl/alu_comb.sv'],
+      assertions: ['!(a == 4\'hF && b == 4\'hF && y == 4\'hF)'],
+      depth: 2,
+    });
+    if (cexRes.available !== false) {
+      assert.equal(cexRes.ok, false, 'Expected intentional assertion violation');
+      assert.equal(cexRes.cex_vectors_path, '.spec2rtl/golden/alu_comb_cex_vectors.json');
+      assert.ok(cexRes.cex_vectors_count >= 1, `Expected >= 1 CEX vector, got ${cexRes.cex_vectors_count}`);
+      const cexJson = JSON.parse(fs.readFileSync(path.join(ws, cexRes.cex_vectors_path), 'utf8'));
+      assert.equal(cexJson.top, 'alu_comb');
+      assert.ok(Array.isArray(cexJson.vectors) && cexJson.vectors.length >= 1);
+      assert.equal(typeof cexJson.vectors[0].inputs.a, 'number');
+      assert.equal(typeof cexJson.vectors[0].inputs.b, 'number');
+
+      // Record CEX count in engine state via PostToolUse
+      await handleHookEvent('PostToolUse', {
+        tool_name: 'rtl_formal_check',
+        tool_input: { top: 'alu_comb', depth: 2 },
+        tool_result_data: cexRes,
+      }, ws);
+      assert.ok(loadState(ws).subfunctions.find((s) => s.name === 'alu_comb').cex_microtests_count >= 1);
+
+      // Passing assertion inside rtl_verify_all triggers parallel Gate 4 Formal BMC
+      const verify4Res = await tools.get('rtl_verify_all').execute({
+        top: 'alu_comb',
+        files: ['rtl/alu_comb.sv'],
+        assertions: ['(y & ~a) == 4\'d0'],
+        formal_depth: 2,
+      });
+      assert.equal(verify4Res.ok, true, `Expected 4-gate verify pass, got: ${verify4Res.summary}`);
+      assert.equal(verify4Res.gates.formal_ran, true);
+      assert.equal(verify4Res.gates.formal_ok, true);
+    }
+
+    // 47.5 UI Terminology & 2026 Pipeline Graph Checkpoints
+    const fullGraph = buildKitchenWorkflow(ws, { state: loadState(ws) });
+    const edaNode = fullGraph.nodes.find((n) => n.id === 'block_eda_gates');
+    const vcdNode = fullGraph.nodes.find((n) => n.id === 'block_vcd_d2');
+    const topNode = fullGraph.nodes.find((n) => n.id === 'block_top_synth');
+    const pyRtlEdge = fullGraph.edges.find((e) => e.id === 'python->rtl');
+    assert.ok(edaNode.checkpoints.some((c) => /Best-CP Guard|Formal BMC/.test(c.label)));
+    assert.ok(vcdNode.checkpoints.some((c) => /CEX|COI/.test(c.label)));
+    assert.ok(topNode.checkpoints.some((c) => c.label === 'Equiv / PPA Rank'));
+    assert.match(pyRtlEdge.label, /Co-Gen/);
+
+    const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const clientSrc = fs.readFileSync(path.join(pkgRoot, 'src', 'client', 'client.js'), 'utf8');
+    new Function(clientSrc);
+    assert.match(clientSrc, /label:\s*'Pipeline'/);
+    assert.match(clientSrc, /'Open Pipeline'/);
+    assert.doesNotMatch(clientSrc, /label:\s*'Blueprint'/);
+    assert.doesNotMatch(clientSrc, /'Open Blueprint'/);
+  } finally {
+    try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    try { fs.rmSync(wsCombOnly, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
   }
 });

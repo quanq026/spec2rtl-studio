@@ -60,8 +60,27 @@ import {
   TOOL_LABELS_VI,
   resolveKitchenStationId,
   buildKitchenWorkflow,
+  computeWorkflowVerdict,
+  classifyCrudOp,
+  extractToolFilePaths,
 } from '../core/kitchen-graph.mjs';
+import {
+  CHATGPT_PROVIDER_ID,
+  CHATGPT_CREDENTIAL_KEY,
+  createChatGptOAuthManager,
+  syncGrantToCredentialsYamlFile,
+} from '../core/chatgpt-oauth.mjs';
 import { retrieveHardwarePatterns, formatRagContextBlock } from '../rag/rag-corpus.mjs';
+import {
+  listGlobalDocs,
+  uploadAndParseGlobalDoc,
+  reparseGlobalDoc,
+  readGlobalDocPreview,
+  deleteGlobalDoc,
+  toggleGlobalDoc,
+  toggleAllGlobalDocs,
+  probeMarkitdownAvailability,
+} from '../core/global-docs.mjs';
 import { probeAllEdaTools } from './eda-runner.mjs';
 import { registerRtlTools } from './tools.mjs';
 
@@ -84,6 +103,8 @@ export const Config = z.object({
   persistSettings: z.boolean().default(false),
   settingsFilePath: z.string().default(''),
   credentialsFilePath: z.string().default(''),
+  chatgptAccountsPath: z.string().default(''),
+  codexAuthPath: z.string().default(''),
 });
 
 function readPersistedStudioSettings(filePath) {
@@ -123,15 +144,31 @@ function writeStoredDecisionApiKey(credPath, nextKey) {
   try {
     fs.mkdirSync(path.dirname(credPath), { recursive: true });
     const existing = fs.existsSync(credPath) ? fs.readFileSync(credPath, 'utf8') : '';
-    const lines = existing ? existing.split(/\r?\n/) : [];
-    const keyLineRe = /^\s*OPENROUTER_API_KEY\s*:/;
     const cleanedKey = String(nextKey || '').trim();
-    const filtered = lines.filter((l, idx) => !(idx === lines.length - 1 && l === '') && !keyLineRe.test(l));
-    if (cleanedKey) {
-      filtered.push(`OPENROUTER_API_KEY: ${JSON.stringify(cleanedKey)}`);
+    const isV1Doc = /^\s*version\s*:\s*1\b/m.test(existing);
+    if (isV1Doc) {
+      const lines = existing.split(/\r?\n/);
+      const filtered = lines.filter((l, idx) => !(idx === lines.length - 1 && l === '') && !/^\s*OPENROUTER_API_KEY\s*:/.test(l));
+      if (cleanedKey) {
+        const refsIdx = filtered.findIndex((l) => /^refs\s*:\s*$/.test(l));
+        if (refsIdx >= 0) {
+          filtered.splice(refsIdx + 1, 0, `  OPENROUTER_API_KEY: ${JSON.stringify(cleanedKey)}`);
+        } else {
+          const verIdx = filtered.findIndex((l) => /^version\s*:\s*1\b/.test(l));
+          filtered.splice(verIdx >= 0 ? verIdx + 1 : 0, 0, 'refs:', `  OPENROUTER_API_KEY: ${JSON.stringify(cleanedKey)}`);
+        }
+      }
+      atomicWriteFileSync(credPath, `${filtered.join('\n')}\n`);
+    } else {
+      const lines = existing ? existing.split(/\r?\n/) : [];
+      const keyLineRe = /^\s*OPENROUTER_API_KEY\s*:/;
+      const filtered = lines.filter((l, idx) => !(idx === lines.length - 1 && l === '') && !keyLineRe.test(l));
+      if (cleanedKey) {
+        filtered.push(`OPENROUTER_API_KEY: ${JSON.stringify(cleanedKey)}`);
+      }
+      const content = filtered.length > 0 ? filtered.join('\n') + '\n' : '';
+      atomicWriteFileSync(credPath, content);
     }
-    const content = filtered.length > 0 ? filtered.join('\n') + '\n' : '';
-    atomicWriteFileSync(credPath, content);
     if (process.platform !== 'win32') {
       try { fs.chmodSync(credPath, 0o600); } catch {}
     }
@@ -181,6 +218,116 @@ const CONTEXT_SOURCE = { kind: 'rtl-studio' };
 const KITCHEN_ACTIVITY_FILE = 'kitchen_activity.json';
 const MAX_PREVIEW_BYTES = 24576;
 const FORBIDDEN_PREVIEW_RE = /(?:^|\/)(?:\.env(?:\.|$)|\.credentials(?:\.|$)|.*credentials.*\.(?:ya?ml|json|txt)$|id_rsa|id_ed25519|\.git(?:\/|$)|node_modules(?:\/|$))|\.(?:pem|key|p12|pfx|jks|keystore|kdbx)$/i;
+
+/**
+ * Collect hardware deliverables (`outputs`) and pipeline verification specs (`artifacts`)
+ * inside a workspace for the right-side Session Panel.
+ */
+export function collectSessionOutputsAndArtifacts(targetCwd) {
+  if (!targetCwd || isNoWorkspaceCwd(targetCwd)) return { outputs: [], artifacts: [] };
+  const rootDir = path.resolve(targetCwd);
+  if (!fs.existsSync(rootDir)) return { outputs: [], artifacts: [] };
+
+  const state = loadState(rootDir);
+  const subsByBase = new Map();
+  for (const sf of state?.subfunctions || []) {
+    if (sf?.name) subsByBase.set(String(sf.name).toLowerCase(), sf);
+  }
+
+  const outputs = [];
+  const artifacts = [];
+  const seenOut = new Set();
+  const seenArt = new Set();
+
+  const pushEntry = (list, seen, absPath, category, extra = {}) => {
+    if (!absPath || !fs.existsSync(absPath)) return;
+    let stat;
+    try {
+      stat = fs.statSync(absPath);
+      if (!stat.isFile()) return;
+    } catch {
+      return;
+    }
+    const relPath = path.relative(rootDir, absPath).replace(/\\/g, '/');
+    if (!relPath || relPath.startsWith('..') || FORBIDDEN_PREVIEW_RE.test(relPath)) return;
+    const key = relPath.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const name = path.basename(absPath);
+    const ext = path.extname(name).toLowerCase();
+    list.push({
+      id: `${category}:${relPath}`,
+      name,
+      label: extra.label || name,
+      ext,
+      relPath,
+      fullPath: absPath,
+      category,
+      sizeBytes: stat.size,
+      mtimeMs: Math.round(stat.mtimeMs || 0),
+      statusBadge: extra.statusBadge || '',
+    });
+  };
+
+  const scanFlatDir = (subDir, extRe, list, seen, category, resolver = null) => {
+    const dirPath = subDir ? path.join(rootDir, subDir) : rootDir;
+    if (!fs.existsSync(dirPath)) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+      if (!ent.isFile() || !extRe.test(ent.name)) continue;
+      const full = path.join(dirPath, ent.name);
+      const extra = typeof resolver === 'function' ? resolver(ent.name, full) : {};
+      pushEntry(list, seen, full, category, extra);
+      if (list.length >= 40) return;
+    }
+  };
+
+  // 1. Outputs: RTL sources, testbenches, Quartus deliverables, VCD waveforms, signoff reports
+  scanFlatDir('rtl', /\.(?:sv|v|svh|vh)$/i, outputs, seenOut, 'rtl', (fname) => {
+    const modKey = fname.replace(/\.[^.]+$/, '').toLowerCase();
+    const sf = subsByBase.get(modKey);
+    const isPass = Boolean(sf && ((sf.lint_clean && sf.sv_verified && sf.synth_clean) || sf.quartus_verified) && Number(sf.latch_count ?? 0) === 0);
+    return { statusBadge: isPass ? 'PASS' : '' };
+  });
+  scanFlatDir('tb', /\.(?:sv|v)$/i, outputs, seenOut, 'tb', (fname) => {
+    const modKey = fname.replace(/^tb_/i, '').replace(/\.[^.]+$/, '').toLowerCase();
+    const sf = subsByBase.get(modKey);
+    return { statusBadge: sf?.sv_verified ? 'SIM OK' : '' };
+  });
+  scanFlatDir('quartus', /\.(?:qpf|qsf|vwf|bsf|sof|pof)$/i, outputs, seenOut, 'quartus');
+  scanFlatDir('', /\.(?:sv|v|qpf|qsf|vwf|bsf|vcd)$/i, outputs, seenOut, 'output');
+  scanFlatDir(STATE_DIR, /\.vcd$/i, outputs, seenOut, 'waveform');
+  pushEntry(outputs, seenOut, path.join(rootDir, STATE_DIR, PPA_FILE), 'report', { statusBadge: 'PPA' });
+  pushEntry(outputs, seenOut, path.join(rootDir, STATE_DIR, QUARTUS_REPORT_FILE), 'report', { statusBadge: 'Q2' });
+
+  // 2. Artifacts: pipeline contracts, summaries, DAG plan, pseudocode, golden models & vectors
+  const coreArtifacts = [
+    [path.join(rootDir, STATE_DIR, 'plan.json'), 'Wave DAG Plan (plan.json)', 'contract'],
+    [path.join(rootDir, STATE_DIR, DICT_FILE), 'Info Dictionary (info_dictionary.json)', 'contract'],
+    [path.join(rootDir, STATE_DIR, 'summaries.md'), 'Spec Summaries (summaries.md)', 'spec'],
+    [path.join(rootDir, STATE_DIR, INGEST_FILE), 'Ingested Spec (ingested_spec.json)', 'spec'],
+    [path.join(rootDir, STATE_DIR, SPEC_EXTRACTED_FILE), 'Extracted Spec Text', 'spec'],
+    [path.join(rootDir, STATE_DIR, TASK_BRIEF_FILE), 'Task Brief', 'spec'],
+    [path.join(rootDir, STATE_DIR, 'prompt_lessons.json'), 'Reflection Lessons', 'reflection'],
+  ];
+  for (const [p, label, cat] of coreArtifacts) {
+    pushEntry(artifacts, seenArt, p, cat, { label });
+  }
+  scanFlatDir(path.join(STATE_DIR, 'pseudocode'), /\.(?:md|txt)$/i, artifacts, seenArt, 'pseudocode');
+  scanFlatDir(path.join(STATE_DIR, 'golden'), /\.(?:json|py)$/i, artifacts, seenArt, 'golden');
+  scanFlatDir(path.join(STATE_DIR, 'checkpoints'), /\.(?:sv|v)$/i, artifacts, seenArt, 'checkpoint');
+
+  return {
+    outputs: outputs.slice(0, 40),
+    artifacts: artifacts.slice(0, 40),
+  };
+}
 
 /**
  * Safely read a workspace-relative text file for Inspector Sidebar preview.
@@ -415,7 +562,7 @@ export function isProviderAllowed(provider, strictDeepSeekOnly) {
   if (!provider) return true;
   const p = String(provider).toLowerCase();
   if (p.startsWith('deepseek')) return true;
-  if (!strictDeepSeekOnly && (p === 'self-hosted' || p === 'openrouter' || p === 'mock')) return true;
+  if (!strictDeepSeekOnly) return true;
   return false;
 }
 
@@ -682,8 +829,92 @@ export function buildSubagentFastStartBrief(cwd, role, state = null, opts = {}) 
   return out.length > 9600 ? `${out.slice(0, 9596)}\n...` : out;
 }
 
+/**
+ * Mirror DSH `session-persistence-jsonl`'s `projectKey(cwd)` so host authorization can verify
+ * whether an Ungrouped session directory actually belongs to a persisted DSH session bucket.
+ */
+export function dshSessionProjectKey(cwd) {
+  const raw = String(cwd || '');
+  if (!raw) return '';
+  let readable = '';
+  let separatorRun = false;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    const ch = String.fromCharCode(code);
+    if (ch === '/' || ch === '\\' || ch === ':') {
+      if (!separatorRun) readable += '-';
+      separatorRun = true;
+    } else if (ch !== '~' && /^[A-Za-z0-9._-]$/.test(ch)) {
+      readable += ch;
+      separatorRun = false;
+    } else {
+      readable += `~${code.toString(16).toUpperCase().padStart(4, '0')}`;
+      separatorRun = false;
+    }
+  }
+  const slug = readable.replace(/^-+/, '') || 'root';
+  return `--${slug.slice(0, 251)}--`;
+}
+
+const workspaceOwnerCache = new Map();
+
+function readWorkspaceOwnerInfo(resolvedCwd, loadedState = null) {
+  if (!resolvedCwd) return { ownerSessionIds: [], stateMtimeMs: 0 };
+  const specDir = path.join(resolvedCwd, STATE_DIR);
+  const statePath = path.join(specDir, 'state.json');
+  const usagePath = path.join(specDir, USAGE_FILE);
+  let stateMtimeMs = 0;
+  let usageMtimeMs = 0;
+  try { stateMtimeMs = fs.statSync(statePath).mtimeMs; } catch {}
+  try { usageMtimeMs = fs.statSync(usagePath).mtimeMs; } catch {}
+  const cacheKey = process.platform === 'win32' ? resolvedCwd.toLowerCase() : resolvedCwd;
+  const cached = workspaceOwnerCache.get(cacheKey);
+  if (cached && cached.stateMtimeMs === stateMtimeMs && cached.usageMtimeMs === usageMtimeMs) {
+    return { ownerSessionIds: cached.ownerSessionIds, stateMtimeMs };
+  }
+  const state = loadedState || (stateMtimeMs > 0 ? loadState(resolvedCwd) : null);
+  const idSet = new Set();
+  const addId = (val) => {
+    const s = String(val || '').trim();
+    if (s) idSet.add(s);
+  };
+  if (Array.isArray(state?.session_ids)) {
+    for (const s of state.session_ids) addId(s);
+  }
+  if (state?.owner_session_id) addId(state.owner_session_id);
+  if (usageMtimeMs > 0) {
+    try {
+      const raw = fs.readFileSync(usagePath, 'utf8');
+      const lines = raw.split(/\r?\n/);
+      for (const line of lines) {
+        if (!line || !line.includes('"sessionId"')) continue;
+        try {
+          const rec = JSON.parse(line);
+          const sid = String(rec?.sessionId || '').trim();
+          if (sid && (sid.startsWith('session-') || rec?.isSubagent === false)) {
+            addId(sid);
+          }
+        } catch {
+          // ignore malformed jsonl line
+        }
+      }
+    } catch {
+      // ignore unreadable usage file
+    }
+  }
+  const ownerSessionIds = [...idSet];
+  workspaceOwnerCache.set(cacheKey, { stateMtimeMs, usageMtimeMs, ownerSessionIds });
+  while (workspaceOwnerCache.size > 128) {
+    const first = workspaceOwnerCache.keys().next().value;
+    if (first === undefined) break;
+    workspaceOwnerCache.delete(first);
+  }
+  return { ownerSessionIds, stateMtimeMs };
+}
+
 export async function buildStudioSnapshot(cwd, edaStatusPromise, lockInfo, extra = {}) {
   const resolvedCwd = cwd || process.cwd();
+  const noWs = isNoWorkspaceCwd(resolvedCwd);
   const state = loadState(resolvedCwd);
   const lessons = loadLessons(resolvedCwd);
   const specDir = path.join(resolvedCwd, STATE_DIR);
@@ -702,14 +933,18 @@ export async function buildStudioSnapshot(cwd, edaStatusPromise, lockInfo, extra
     decisionsTail,
     lessons,
     activity: kitchenActivity,
+    isNoWorkspace: noWs,
   });
   const edaTools = edaStatusPromise ? await edaStatusPromise : {};
   const costSummary = summarizeWorkspaceCost(resolvedCwd);
+  const ownerInfo = readWorkspaceOwnerInfo(resolvedCwd, state);
 
   return {
     ok: true,
     workspace: resolvedCwd,
-    isNoWorkspace: isNoWorkspaceCwd(resolvedCwd),
+    isNoWorkspace: noWs,
+    verdict: kitchen.verdict,
+    ownerSessionIds: ownerInfo.ownerSessionIds,
     availableWorkspaces: Array.isArray(extra.availableWorkspaces) ? extra.availableWorkspaces : [],
     lockIn: lockInfo,
     featureFlags: extra.featureFlags || null,
@@ -789,6 +1024,95 @@ export function apply(ctx, config = {}) {
   const providerCatalogCache = new Map();
   const modelEffortsCache = new Map();
   const agentComputeState = new Map();
+
+  let dshCredentialsMod = null;
+  try { dshCredentialsMod = resolveDshDep('@deepseek-ai/dsh-credentials'); } catch {}
+  const makeCredentialKey = (scope, id) =>
+    typeof dshCredentialsMod?.credentialKey === 'function'
+      ? dshCredentialsMod.credentialKey(scope, id)
+      : `${scope}/${id}`;
+  const makeCredentialRef = (ref) =>
+    typeof dshCredentialsMod?.credentialRef === 'function'
+      ? dshCredentialsMod.credentialRef(ref)
+      : ref;
+
+  const chatgptPersist = Boolean(persistSettings || config.chatgptAccountsPath);
+  const chatgptAccountsPath = config.chatgptAccountsPath || (persistSettings ? path.join(os.homedir(), '.dsh', 'spec2rtl-chatgpt-accounts.json') : '');
+  let piAiProvidersSvc = null;
+  let chatGptRouteHandle = null;
+  let syncingChatGptCreds = false;
+  let chatgptOAuth = null;
+
+  const syncChatGptToDshRuntime = async () => {
+    if (!chatgptOAuth) return;
+    const grant = chatgptOAuth.getActiveGrant();
+    const credsSvc = ctx.get?.('credentials');
+    const credKey = makeCredentialKey('llm-pi-ai', CHATGPT_PROVIDER_ID);
+
+    if (credsSvc && typeof credsSvc.modifyRecord === 'function') {
+      syncingChatGptCreds = true;
+      try {
+        if (grant) {
+          await credsSvc.modifyRecord(credKey, async () => ({ kind: 'grant', payload: grant }));
+        } else if (typeof credsSvc.deleteRecord === 'function') {
+          await credsSvc.deleteRecord(credKey);
+        }
+      } catch (err) {
+        ctx.logger?.warn?.(`rtl-studio: failed syncing ChatGPT OAuth grant to credentials store: ${err?.message || err}`);
+      } finally {
+        syncingChatGptCreds = false;
+      }
+    } else if (persistSettings || config.credentialsFilePath) {
+      try {
+        syncGrantToCredentialsYamlFile(credentialsFilePath, grant);
+      } catch (err) {
+        ctx.logger?.warn?.(`rtl-studio: failed syncing ChatGPT OAuth grant to .credentials.yaml: ${err?.message || err}`);
+      }
+    }
+
+    if (piAiProvidersSvc && typeof piAiProvidersSvc.register === 'function') {
+      if (grant && !chatGptRouteHandle) {
+        try {
+          chatGptRouteHandle = piAiProvidersSvc.register(CHATGPT_PROVIDER_ID, { displayName: 'ChatGPT (OAuth)' });
+          providerCatalogCache.delete(CHATGPT_PROVIDER_ID);
+        } catch (err) {
+          ctx.logger?.warn?.(`rtl-studio: failed registering openai-codex provider route: ${err?.message || err}`);
+        }
+      } else if (!grant && chatGptRouteHandle) {
+        const handle = chatGptRouteHandle;
+        chatGptRouteHandle = null;
+        try { handle(); } catch {}
+        providerCatalogCache.delete(CHATGPT_PROVIDER_ID);
+      }
+    }
+
+    studioEvents.emit('updated', { cwd: lastActiveCwd || process.cwd() });
+  };
+
+  chatgptOAuth = createChatGptOAuthManager({
+    persist: chatgptPersist,
+    accountsFilePath: chatgptAccountsPath,
+    ...(config.codexAuthPath ? { codexAuthFilePath: config.codexAuthPath } : {}),
+    ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
+    ...(Array.isArray(config.chatgptCallbackPorts) ? { callbackPorts: config.chatgptCallbackPorts } : {}),
+    ...(config.bindCallbackServer !== undefined ? { bindCallbackServer: config.bindCallbackServer } : {}),
+    ...(config.callbackBindHost ? { callbackBindHost: config.callbackBindHost } : {}),
+    ...(config.devicePollDelayMs !== undefined ? { devicePollDelayMs: config.devicePollDelayMs } : {}),
+    onChange: syncChatGptToDshRuntime,
+  });
+
+  if (persistSettings) {
+    const bootAcc = chatgptOAuth.getActiveAccount();
+    if (bootAcc && bootAcc.refresh && bootAcc.expires > 0 && bootAcc.expires <= Date.now() + 5 * 60 * 1000) {
+      void chatgptOAuth.refreshAccountToken(bootAcc.id, { force: true }).then(() => syncChatGptToDshRuntime()).catch(() => {});
+    }
+  }
+
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      chatgptOAuth.dispose();
+    });
+  }
   let economyModelSpec = String(
     process.env.SPEC2RTL_ECONOMY_MODEL ||
     config.economyModel ||
@@ -1123,6 +1447,35 @@ export function apply(ctx, config = {}) {
     return Boolean(hasActiveChildSubagent(null, dir) || activeStationIdsForCwd(dir).size > 0);
   }
 
+  function resolveRootSessionId(agent) {
+    const aid = agent?.session?.id || agent?.id || null;
+    if (aid && activeSubagents.has(aid)) {
+      return activeSubagents.get(aid)?.parentSessionId || agent?.session?.parentId || null;
+    }
+    if (agent?.session?.parentId) return String(agent.session.parentId);
+    return aid ? String(aid) : null;
+  }
+
+  function recordSessionOwnershipOnState(cwd, rootSessionId) {
+    if (!cwd || !rootSessionId) return;
+    const resolved = path.resolve(cwd);
+    const statePath = path.join(resolved, STATE_DIR, 'state.json');
+    if (!fs.existsSync(statePath)) return;
+    try {
+      const state = loadState(resolved);
+      if (isNoWorkspaceCwd(resolved) && !hasPipelineStarted(state)) return;
+      const existingIds = Array.isArray(state.session_ids) ? state.session_ids.map(String) : [];
+      if (state.owner_session_id === rootSessionId && existingIds.includes(rootSessionId)) return;
+      const nextIds = [...new Set([...existingIds, rootSessionId])].slice(-16);
+      state.owner_session_id = rootSessionId;
+      state.session_ids = nextIds;
+      atomicWriteFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
+      workspaceOwnerCache.delete(normKey(resolved));
+    } catch {
+      // Non-fatal metadata stamp
+    }
+  }
+
   function settleKitchenStations(dir, { exceptStationIds = new Set(), finalStatus = 'done' } = {}) {
     if (!dir) return false;
     const act = kitchenByCwd.get(normKey(dir));
@@ -1138,7 +1491,7 @@ export function apply(ctx, config = {}) {
         for (const tc of st.toolCalls) {
           if (tc && tc.status === 'running') {
             tc.status = 'done';
-            if (!tc.resultSummary) tc.resultSummary = 'Hoàn tất';
+            if (!tc.resultSummary) tc.resultSummary = 'Done';
             changed = true;
           }
         }
@@ -1148,17 +1501,21 @@ export function apply(ctx, config = {}) {
   }
 
   function getKitchenActivity(dir) {
-    if (!dir) return { stations: {} };
+    if (!dir) return { stations: {}, workflowRuns: [] };
     const key = normKey(dir);
     if (!kitchenByCwd.has(key)) {
       const disk = readJsonSafe(path.join(path.resolve(dir), STATE_DIR, KITCHEN_ACTIVITY_FILE), null);
-      kitchenByCwd.set(key, disk && typeof disk === 'object' && disk.stations ? disk : { stations: {} });
+      const base = disk && typeof disk === 'object' && disk.stations ? disk : { stations: {} };
+      if (!Array.isArray(base.workflowRuns)) base.workflowRuns = [];
+      kitchenByCwd.set(key, base);
       capCollection(kitchenByCwd, 32);
       if (!hasActiveAgentInCwd(dir) && settleKitchenStations(dir)) {
         saveKitchenActivity(dir);
       }
     }
-    return kitchenByCwd.get(key);
+    const cur = kitchenByCwd.get(key);
+    if (!Array.isArray(cur.workflowRuns)) cur.workflowRuns = [];
+    return cur;
   }
 
   function saveKitchenActivity(dir) {
@@ -1241,6 +1598,7 @@ export function apply(ctx, config = {}) {
         economyModel: economyModelSpec || null,
         frontierModel: frontierModelSpec || null,
       },
+      chatgptOAuth: chatgptOAuth.getPublicStatus(),
     };
   };
 
@@ -1284,10 +1642,49 @@ export function apply(ctx, config = {}) {
     } catch {
       // ignore if workspaceRegistry is not initialized yet
     }
+    try {
+      const liveSessions = ctx.get?.('sessions')?.list?.();
+      if (Array.isArray(liveSessions)) {
+        for (const s of liveSessions) {
+          if (s?.header?.cwd) pushDir(s.header.cwd);
+        }
+      }
+    } catch {
+      // ignore if sessions service is unavailable
+    }
     for (const dir of trackedCwds) pushDir(dir);
     pushDir(ctx.get?.('workingDirectory')?.defaultDirectory);
     pushDir(process.cwd());
     return out;
+  }
+
+  function hasPersistedDshSessionBucket(resolvedCwd) {
+    if (!resolvedCwd) return false;
+    const roots = [
+      config.dshSessionsDir || null,
+      process.env.DSH_HOME ? path.join(process.env.DSH_HOME, 'sessions') : null,
+      path.join(os.homedir(), '.dsh', 'sessions'),
+    ].filter(Boolean);
+    const variants = [resolvedCwd];
+    if (process.platform === 'win32' && /^[A-Za-z]:/.test(resolvedCwd)) {
+      const upper = resolvedCwd[0].toUpperCase() + resolvedCwd.slice(1);
+      const lower = resolvedCwd[0].toLowerCase() + resolvedCwd.slice(1);
+      if (!variants.includes(upper)) variants.push(upper);
+      if (!variants.includes(lower)) variants.push(lower);
+    }
+    for (const root of roots) {
+      if (!fs.existsSync(root)) continue;
+      for (const v of variants) {
+        const key = dshSessionProjectKey(v);
+        if (!key) continue;
+        try {
+          if (fs.existsSync(path.join(root, key))) return true;
+        } catch {
+          // ignore unreadable entry
+        }
+      }
+    }
+    return false;
   }
 
   function isAuthorizedStudioCwd(dir) {
@@ -1315,11 +1712,32 @@ export function apply(ctx, config = {}) {
       const items = typeof reg?.list === 'function' ? reg.list() : [];
       for (const w of items) addAllowed(w?.path);
     } catch {}
-    return allowed.has(target);
+    try {
+      const liveSessions = ctx.get?.('sessions')?.list?.();
+      if (Array.isArray(liveSessions)) {
+        for (const s of liveSessions) addAllowed(s?.header?.cwd);
+      }
+    } catch {}
+    if (allowed.has(target)) return true;
+    return hasPersistedDshSessionBucket(resolved);
+  }
+
+  if (typeof ctx.on === 'function') {
+    try {
+      ctx.on('session/created', (session) => {
+        const sCwd = session?.header?.cwd;
+        if (sCwd) trackedCwds.add(path.resolve(sCwd));
+      }, { global: true });
+    } catch {
+      // Optional event on lightweight test contexts
+    }
   }
 
   function resolveSnapshotWorkspace(explicitCwd) {
-    if (explicitCwd && isAuthorizedStudioCwd(explicitCwd) && fs.existsSync(explicitCwd)) return path.resolve(explicitCwd);
+    if (explicitCwd === '::no-workspace') {
+      return path.join(os.homedir(), '.dsh', 'no-workspace', '__idle__');
+    }
+    if (explicitCwd && isAuthorizedStudioCwd(explicitCwd)) return path.resolve(explicitCwd);
     const wdDefault = ctx.get?.('workingDirectory')?.defaultDirectory;
     const rawCandidates = [
       ...listAvailableWorkspaces().map((w) => w.path),
@@ -1377,9 +1795,9 @@ export function apply(ctx, config = {}) {
     '1. Stage 0-1: Call `spec_ingest`, then delegate `subagent(agent_preset="spec-architect", ...)` -> `.spec2rtl/summaries.md`, coarse acyclic DAG `.spec2rtl/plan.json` (do NOT split <10-line combinational glue into extra modules), `.spec2rtl/info_dictionary.json`, and pass `spec_verify(target="contract")`.\n' +
     '2. Stage 2 Wave Coding:\n' +
     '   - Wait for `subagent(agent_preset="python-golden-coder", ...)` to finish and pass `python_golden_test` BEFORE spawning `rtl-workhorse` (never spawn both simultaneously).\n' +
-    '   - Same-Wave Parallel Leaf Fan-Out (`native_sv` with >= 2 Wave-0 leaves): When `target_flow === "native_sv"` and Wave 0 has `>= 2` independent leaf modules (`calls: []`), spawn **parallel `subagent(agent_preset="rtl-workhorse", ...)` calls in ONE turn** (1 worker per Wave-0 leaf, each scoped strictly to its own `rtl/<leaf>.sv` + `rtl_verify_all`), wait for all Wave-0 leaves to pass, and ONLY THEN spawn 1 `subagent(agent_preset="rtl-workhorse", ...)` for Wave 1 (`top_module`).\n' +
+    '   - Same-Wave Parallel Leaf Fan-Out (`native_sv` with >= 2 Wave-0 leaves): When `target_flow === "native_sv"` and Wave 0 has `>= 2` independent leaf modules (`calls: []`), spawn **parallel `subagent(agent_preset="rtl-workhorse", ...)` calls in ONE turn** (1 worker per Wave-0 leaf, each scoped strictly to its own `rtl/<leaf>.sv` + `rtl_verify_all`), wait for all Wave-0 leaves to pass, and ONLY THEN spawn 1 `subagent(agent_preset="rtl-workhorse", ...)` for Wave 1 (`top_module`). For multi-wave SoC DAGs (`>= 3` modules), you may also coordinate Waves via the native `workflow` tool (`phase()` / `parallel()`) once Stage 1 contract is locked.\n' +
     '   - Single-Leaf / `quartus_cyclone2` Compact Pipeline: Dispatch ONE `subagent(agent_preset="rtl-workhorse", ...)` implementing & closing `W0 -> W1 -> top` strictly Wave-by-Wave (never combine unverified Wave 0 and Wave 1+ files in one patch).\n' +
-    '3. Stage 3 Reflection: Only dispatch `subagent(agent_preset="reflection-auditor", ...)` (`vcd_inspect`, `rtl_compare_cycles`) when `lint_clean=true` and simulation/waveform failed (`sv_verified=false`); when `lint_clean=false` (compile/width/latch error), dispatch `rtl-workhorse` directly. NEVER spawn `rtl-workhorse` while `reflection-auditor` is still running.\n' +
+    '3. Stage 3 Reflection: Only dispatch `subagent(agent_preset="reflection-auditor", ...)` (`vcd_inspect`, `rtl_compare_cycles`, `rtl_formal_check`) when `lint_clean=true` and simulation/waveform failed (`sv_verified=false`); when `lint_clean=false` (compile/width/latch error), dispatch `rtl-workhorse` directly. NEVER spawn `rtl-workhorse` while `reflection-auditor` is still running.\n' +
     '4. Stage 4 Signoff: Confirm `rtl_verify_all` / `yosys_synth` / `quartus_compile` 0-latch signoff on `top_module` and `.spec2rtl/ppa_report.json`.\n' +
     'CHAT / NO-WORKSPACE RULE: If `<spec2rtl_no_workspace_mode>` is active or the user asks a conceptual/explanation question without requesting file creation or EDA verification, answer directly in chat without calling `spec_ingest` or spawning subagents.\n' +
     'SPEED RULES: End your turn immediately after spawning `subagent(...)`; never poll `wait_agent`/`list_agents` or repeat `read`/`glob`; once COMPLETED, reply immediately.';
@@ -1451,6 +1869,201 @@ export function apply(ctx, config = {}) {
     ctx.inject(['webServer'], (wsCtx) => {
       const server = wsCtx.webServer;
       if (!server || typeof server.register !== 'function') return;
+
+      const verdictCache = new Map();
+      const computeAuthorizedCwdVerdict = (rawCwd) => {
+        if (!rawCwd) return null;
+        let resolved;
+        try { resolved = path.resolve(rawCwd); } catch { return null; }
+        const noWs = isNoWorkspaceCwd(resolved);
+        if (!noWs && !isAuthorizedStudioCwd(resolved)) return null;
+        const active = hasActiveAgentInCwd(resolved);
+        const statePath = path.join(resolved, STATE_DIR, 'state.json');
+        let stateMtimeMs = 0;
+        try { stateMtimeMs = fs.statSync(statePath).mtimeMs; } catch {}
+        const key = normKey(resolved);
+        const cached = verdictCache.get(key);
+        if (cached && cached.stateMtimeMs === stateMtimeMs && cached.active === active) {
+          return cached.entry;
+        }
+        const state = stateMtimeMs > 0 ? loadState(resolved) : {};
+        const specDir = path.join(resolved, STATE_DIR);
+        const ppaReport = stateMtimeMs > 0 ? readJsonSafe(path.join(specDir, PPA_FILE), null) : null;
+        const quartusReport = stateMtimeMs > 0 ? readJsonSafe(path.join(specDir, QUARTUS_REPORT_FILE), null) : null;
+        const verdictObj = computeWorkflowVerdict(state, {
+          hasActiveAgent: active,
+          isNoWorkspace: noWs,
+          quartusReport,
+          ppaReport,
+        });
+        const ownerInfo = readWorkspaceOwnerInfo(resolved, state);
+        const entry = {
+          cwd: resolved,
+          isNoWorkspace: noWs,
+          verdictObj,
+          ownerSessionIds: ownerInfo.ownerSessionIds,
+          stateMtimeMs: ownerInfo.stateMtimeMs || stateMtimeMs,
+        };
+        verdictCache.set(key, { stateMtimeMs, active, entry });
+        while (verdictCache.size > 128) {
+          const first = verdictCache.keys().next().value;
+          if (first === undefined) break;
+          verdictCache.delete(first);
+        }
+        return entry;
+      };
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/verdicts',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          try {
+            let requestedSessions = [];
+            if (req.method === 'POST') {
+              const chunks = [];
+              let bytes = 0;
+              for await (const chunk of req) {
+                bytes += chunk.length;
+                if (bytes > 65536) {
+                  res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+                  res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+                  return;
+                }
+                chunks.push(chunk);
+              }
+              const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+              if (Array.isArray(body.sessions)) {
+                requestedSessions = body.sessions.slice(0, 250);
+              }
+            } else if (req.method !== 'GET') {
+              res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+              res.end(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+              return;
+            }
+
+            const byCwd = {};
+            const infoByCwdKey = new Map();
+            const registerCwd = (dir) => {
+              if (!dir) return null;
+              const info = computeAuthorizedCwdVerdict(dir);
+              if (!info) return null;
+              const k = normKey(info.cwd);
+              infoByCwdKey.set(k, info);
+              byCwd[info.cwd] = {
+                ...info.verdictObj,
+                ownerSessionIds: info.ownerSessionIds,
+                stateMtimeMs: info.stateMtimeMs,
+              };
+              return info;
+            };
+
+            for (const ws of listAvailableWorkspaces()) registerCwd(ws.path);
+            for (const d of trackedCwds) registerCwd(d);
+
+            // Group non-blank requested sessions by normalized cwd for legacy multi-session disambiguation
+            const nonBlankByCwd = new Map();
+            for (const s of requestedSessions) {
+              if (!s || typeof s !== 'object' || !s.id) continue;
+              if (s.cwd) registerCwd(s.cwd);
+              if (!s.blank && s.cwd) {
+                let k;
+                try { k = normKey(path.resolve(s.cwd)); } catch { continue; }
+                if (!nonBlankByCwd.has(k)) nonBlankByCwd.set(k, []);
+                nonBlankByCwd.get(k).push(s);
+              }
+            }
+
+            const bySessionId = {};
+            for (const s of requestedSessions) {
+              if (!s || typeof s !== 'object' || !s.id) continue;
+              const sid = String(s.id);
+              const rawCwd = s.cwd ? String(s.cwd) : '';
+              if (s.blank || !rawCwd) {
+                bySessionId[sid] = {
+                  verdict: 'idle',
+                  dotState: 'idle',
+                  shortBadge: !rawCwd ? 'Chat only' : 'No RTL',
+                  labelVi: !rawCwd ? 'Chat only · No RTL run' : 'No RTL run yet',
+                  reason: '',
+                  doneModules: 0,
+                  totalModules: 0,
+                  topModule: null,
+                  pipelineStarted: false,
+                  sharedFromOtherSession: false,
+                  ownerSessionId: null,
+                };
+                continue;
+              }
+              let k;
+              try { k = normKey(path.resolve(rawCwd)); } catch { continue; }
+              const info = infoByCwdKey.get(k) || registerCwd(rawCwd);
+              if (!info) continue;
+              const v = info.verdictObj;
+              if (!v.pipelineStarted) {
+                bySessionId[sid] = {
+                  ...v,
+                  sharedFromOtherSession: false,
+                  ownerSessionId: null,
+                };
+                continue;
+              }
+              let sharedFromOtherSession = false;
+              let ownerSessionId = info.ownerSessionIds.length > 0
+                ? info.ownerSessionIds[info.ownerSessionIds.length - 1]
+                : sid;
+              if (info.ownerSessionIds.length > 0 && !info.ownerSessionIds.includes(sid)) {
+                sharedFromOtherSession = true;
+              } else if (info.ownerSessionIds.length === 0 && info.stateMtimeMs > 0) {
+                const peers = nonBlankByCwd.get(k) || [];
+                if (peers.length >= 2) {
+                  const createdMs = Number(s.createdAt || 0);
+                  const olderPeer = peers.find((p) => {
+                    const pCreated = Number(p.createdAt || 0);
+                    return p.id !== sid && pCreated > 0 && pCreated <= info.stateMtimeMs + 60_000;
+                  });
+                  if (createdMs > info.stateMtimeMs + 60_000 && olderPeer) {
+                    sharedFromOtherSession = true;
+                    ownerSessionId = String(olderPeer.id);
+                  }
+                }
+              }
+              if (sharedFromOtherSession) {
+                bySessionId[sid] = {
+                  verdict: 'other_session',
+                  dotState: 'idle',
+                  shortBadge: 'Chat only',
+                  labelVi: 'Chat only (Workspace holds RTL run from another session)',
+                  reason: '',
+                  doneModules: 0,
+                  totalModules: v.totalModules,
+                  topModule: v.topModule,
+                  pipelineStarted: false,
+                  sharedFromOtherSession: true,
+                  ownerSessionId,
+                  workspaceVerdict: v,
+                };
+              } else {
+                bySessionId[sid] = {
+                  ...v,
+                  sharedFromOtherSession: false,
+                  ownerSessionId: sid,
+                };
+              }
+            }
+
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-store',
+            });
+            res.end(JSON.stringify({ ok: true, byCwd, bySessionId }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+          }
+        },
+      });
 
       server.register({
         kind: 'exact',
@@ -1583,13 +2196,27 @@ export function apply(ctx, config = {}) {
               storedDecisionApiKey = '';
               router.configure({ clearApiKey: true });
               if (!config.credentialsFilePath) delete process.env.OPENROUTER_API_KEY;
-              if (persistSettings) writeStoredDecisionApiKey(credentialsFilePath, '');
+              if (persistSettings) {
+                const credsSvc = ctx.get?.('credentials');
+                if (credsSvc && typeof credsSvc.unset === 'function') {
+                  try { await credsSvc.unset(makeCredentialRef('OPENROUTER_API_KEY')); } catch {}
+                } else {
+                  writeStoredDecisionApiKey(credentialsFilePath, '');
+                }
+              }
               decisionProviderChanged = true;
             } else if (hasFreshKey) {
               storedDecisionApiKey = body.decisionApiKey.trim();
               router.configure({ apiKey: storedDecisionApiKey });
               if (!config.credentialsFilePath) process.env.OPENROUTER_API_KEY = storedDecisionApiKey;
-              if (persistSettings) writeStoredDecisionApiKey(credentialsFilePath, storedDecisionApiKey);
+              if (persistSettings) {
+                const credsSvc = ctx.get?.('credentials');
+                if (credsSvc && typeof credsSvc.set === 'function') {
+                  try { await credsSvc.set(makeCredentialRef('OPENROUTER_API_KEY'), storedDecisionApiKey); } catch {}
+                } else {
+                  writeStoredDecisionApiKey(credentialsFilePath, storedDecisionApiKey);
+                }
+              }
               decisionProviderChanged = true;
             }
             if (typeof body.economyModel === 'string') {
@@ -1674,6 +2301,358 @@ export function apply(ctx, config = {}) {
       if (persistSettings || config.fetchImpl) {
         void refreshDecisionConnection().catch(() => {});
       }
+
+      const readJsonBodyCapped = async (req, res, maxBytes = 16384) => {
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of req) {
+          bytes += chunk.length;
+          if (bytes > maxBytes) {
+            res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+            return null;
+          }
+          chunks.push(chunk);
+        }
+        return chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+      };
+
+      const sendJsonNoStore = (res, status, payload) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(payload));
+      };
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/chatgpt-oauth/status',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'GET') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          sendJsonNoStore(res, 200, { ok: true, chatgptOAuth: chatgptOAuth.getPublicStatus() });
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/chatgpt-oauth/start',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 4096);
+            if (body === null) return;
+            const mode = String(body.mode || 'browser').trim().toLowerCase();
+            if (mode !== 'browser' && mode !== 'device') {
+              sendJsonNoStore(res, 400, { ok: false, error: 'mode must be "browser" or "device".' });
+              return;
+            }
+            const flow = mode === 'device'
+              ? await chatgptOAuth.startDeviceFlow()
+              : await chatgptOAuth.startBrowserFlow();
+            sendJsonNoStore(res, 200, { ok: true, flow, chatgptOAuth: chatgptOAuth.getPublicStatus() });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/chatgpt-oauth/complete',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 8192);
+            if (body === null) return;
+            const account = await chatgptOAuth.completeManualCallback(body.callbackInput);
+            await syncChatGptToDshRuntime();
+            sendJsonNoStore(res, 200, { ok: true, account, chatgptOAuth: chatgptOAuth.getPublicStatus() });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/chatgpt-oauth/cancel',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const status = await chatgptOAuth.cancelPendingFlow();
+            sendJsonNoStore(res, 200, { ok: true, chatgptOAuth: status });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/chatgpt-oauth/import',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 16384);
+            if (body === null) return;
+            const source = String(body.source || 'codex-cli').trim().toLowerCase();
+            const account = await chatgptOAuth.importAuth({ source, rawJson: body.rawJson || '' });
+            await syncChatGptToDshRuntime();
+            sendJsonNoStore(res, 200, { ok: true, account, chatgptOAuth: chatgptOAuth.getPublicStatus() });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/chatgpt-oauth/accounts',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 4096);
+            if (body === null) return;
+            const action = String(body.action || '').trim().toLowerCase();
+            const accountId = String(body.accountId || '').trim();
+            if (!accountId) {
+              sendJsonNoStore(res, 400, { ok: false, error: 'accountId is required.' });
+              return;
+            }
+            if (action === 'activate') {
+              await chatgptOAuth.activateAccount(accountId);
+            } else if (action === 'refresh') {
+              await chatgptOAuth.refreshAccountToken(accountId, { force: true });
+            } else if (action === 'quota') {
+              await chatgptOAuth.refreshAccountQuota(accountId, { silent: false });
+            } else if (action === 'remove') {
+              await chatgptOAuth.removeAccount(accountId);
+            } else {
+              sendJsonNoStore(res, 400, { ok: false, error: 'action must be activate, refresh, quota, or remove.' });
+              return;
+            }
+            await syncChatGptToDshRuntime();
+            sendJsonNoStore(res, 200, { ok: true, chatgptOAuth: chatgptOAuth.getPublicStatus() });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      // Global Docs (Knowledge Base) CRUD & Auto-Parse API
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/global-docs',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'GET') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const markitdown = await probeMarkitdownAvailability();
+            sendJsonNoStore(res, 200, { ok: true, ...listGlobalDocs(), markitdown });
+          } catch (err) {
+            sendJsonNoStore(res, 500, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/global-docs/upload',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 36 * 1024 * 1024);
+            if (!body) return;
+            const uploaded = await uploadAndParseGlobalDoc({
+              filename: body.filename,
+              contentBase64: body.contentBase64,
+            });
+            if (!uploaded.ok) {
+              sendJsonNoStore(res, 400, uploaded);
+              return;
+            }
+            const markitdown = await probeMarkitdownAvailability();
+            studioEvents.emit('updated', { cwd: lastActiveCwd || process.cwd() });
+            sendJsonNoStore(res, 200, { ok: true, doc: uploaded.doc, ...listGlobalDocs(), markitdown });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/global-docs/reparse',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 8192);
+            if (!body) return;
+            const reparsed = await reparseGlobalDoc(body.id);
+            if (!reparsed.ok) {
+              sendJsonNoStore(res, 400, reparsed);
+              return;
+            }
+            const markitdown = await probeMarkitdownAvailability(true);
+            sendJsonNoStore(res, 200, { ok: true, doc: reparsed.doc, ...listGlobalDocs(), markitdown });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/global-docs/delete',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 8192);
+            if (!body) return;
+            const deleted = deleteGlobalDoc(body.id);
+            if (!deleted.ok) {
+              sendJsonNoStore(res, 404, deleted);
+              return;
+            }
+            const markitdown = await probeMarkitdownAvailability();
+            sendJsonNoStore(res, 200, { ok: true, id: deleted.id, ...listGlobalDocs(), markitdown });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/global-docs/preview',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'GET') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+            const id = urlObj.searchParams.get('id') || '';
+            const preview = readGlobalDocPreview(id);
+            if (!preview.ok) {
+              sendJsonNoStore(res, 404, preview);
+              return;
+            }
+            sendJsonNoStore(res, 200, preview);
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/global-docs/toggle',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'POST') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const body = await readJsonBodyCapped(req, res, 8192);
+            if (!body) return;
+            if (body.all === true) {
+              toggleAllGlobalDocs(Boolean(body.enabled));
+            } else {
+              const toggled = toggleGlobalDoc(body.id, Boolean(body.enabled));
+              if (!toggled.ok) {
+                sendJsonNoStore(res, 404, toggled);
+                return;
+              }
+            }
+            const markitdown = await probeMarkitdownAvailability();
+            sendJsonNoStore(res, 200, { ok: true, ...listGlobalDocs(), markitdown });
+          } catch (err) {
+            sendJsonNoStore(res, 400, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
+
+      server.register({
+        kind: 'exact',
+        path: '/api/rtl-studio/session-files',
+        auth: 'required',
+        handler: async (req, res, peer) => {
+          if (!ensureOwnerPeer(res, peer)) return;
+          if (req.method !== 'GET') {
+            sendJsonNoStore(res, 405, { ok: false, error: 'Method not allowed' });
+            return;
+          }
+          try {
+            const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+            const explicitCwd = urlObj.searchParams.get('cwd') || '';
+            if (explicitCwd && isNoWorkspaceCwd(explicitCwd)) {
+              sendJsonNoStore(res, 200, { ok: true, cwd: '', outputs: [], artifacts: [] });
+              return;
+            }
+            if (explicitCwd && !isAuthorizedStudioCwd(explicitCwd)) {
+              sendJsonNoStore(res, 403, { ok: false, error: 'Forbidden: directory is not a registered workspace.' });
+              return;
+            }
+            const targetCwd = explicitCwd ? path.resolve(explicitCwd) : resolveSnapshotWorkspace('');
+            const files = collectSessionOutputsAndArtifacts(targetCwd);
+            sendJsonNoStore(res, 200, { ok: true, cwd: targetCwd || '', ...files });
+          } catch (err) {
+            sendJsonNoStore(res, 500, { ok: false, error: err?.message || String(err) });
+          }
+        },
+      });
 
       server.register({
         kind: 'exact',
@@ -1772,7 +2751,80 @@ export function apply(ctx, config = {}) {
         regCtx.workspaceRegistry?.create?.(path.resolve(targetDir)).catch(() => {});
       }
     });
+
+    // 3c. Suppress auto-generated settings namespace so ModelsSection does not render an API-key editor for openai-codex
+    ctx.inject(['settings'], (sCtx) => {
+      sCtx.effect?.(() => sCtx.settings?.configure?.({ auto: false }, ctx.fiber));
+    });
+
+    // 3d. Sync active ChatGPT OAuth grant into DSH credentials and dynamically register openai-codex on piAiProviders
+    ctx.inject(['credentials'], () => {
+      if (chatgptOAuth.getActiveGrant()) {
+        void syncChatGptToDshRuntime();
+      }
+    });
+
+    ctx.inject(['piAiProviders'], (piCtx) => {
+      piAiProvidersSvc = piCtx.piAiProviders;
+      void syncChatGptToDshRuntime();
+      piCtx.effect?.(() => () => {
+        if (chatGptRouteHandle) {
+          try { chatGptRouteHandle(); } catch {}
+          chatGptRouteHandle = null;
+        }
+        piAiProvidersSvc = null;
+      });
+    });
   }
+
+  // Keep multi-account pool synchronized if pi-ai rotates tokens mid-turn
+  ctx.on('credentials/record-updated', async (key) => {
+    if (syncingChatGptCreds || String(key) !== CHATGPT_CREDENTIAL_KEY) return;
+    try {
+      const rec = await ctx.get?.('credentials')?.readRecord?.(key);
+      if (rec?.kind === 'grant' && rec.payload && chatgptOAuth.ingestExternalGrantRotate(rec.payload)) {
+        studioEvents.emit('updated', { cwd: lastActiveCwd || process.cwd() });
+      }
+    } catch {
+      // Non-fatal
+    }
+  });
+
+  // Automatic multi-account failover on HTTP 429 / quota exhaustion for openai-codex
+  ctx.on('llm/stream', (options, next) => {
+    if (options?.provider !== CHATGPT_PROVIDER_ID || chatgptOAuth.getPublicStatus().accountCount < 2) {
+      return next();
+    }
+    const runWithFailover = async function* () {
+      let emittedVisible = false;
+      try {
+        for await (const chunk of next()) {
+          if (chunk && (chunk.type === 'text-delta' || chunk.type === 'tool-call' || chunk.type === 'tool-call-start' || chunk.type === 'reasoning-delta')) {
+            emittedVisible = true;
+          }
+          yield chunk;
+        }
+      } catch (err) {
+        const status = err?.status ?? err?.failure?.status;
+        const code = String(err?.code ?? err?.failure?.code ?? '');
+        const msg = String(err?.message || '');
+        const isRateLimit = status === 429 || code === 'RATE_LIMIT' || /\b429\b|rate_limit|usage_limit|quota/i.test(msg);
+        if (!emittedVisible && isRateLimit) {
+          const switched = await chatgptOAuth.failoverFromActiveAccount('rate_limit');
+          if (switched) {
+            await syncChatGptToDshRuntime();
+            ctx.logger?.warn?.(`rtl-studio: ChatGPT OAuth 429 failover switched to account "${switched.email || switched.accountHint || switched.id}".`);
+            for await (const retryChunk of next()) {
+              yield retryChunk;
+            }
+            return;
+          }
+        }
+        throw err;
+      }
+    };
+    return runWithFailover();
+  });
 
   // 4. Agent Lifecycle Hooks
   ctx.on('agent/created', async ({ agent, source, signal }) => {
@@ -1800,7 +2852,7 @@ export function apply(ctx, config = {}) {
     ) {
       try {
         agent.ctx.tools.restrict({
-          deny: ['python_golden_test', 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_equiv', 'vcd_inspect', 'rtl_compare_cycles', 'rtl_rag_query'],
+          deny: ['python_golden_test', 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_equiv', 'rtl_formal_check', 'rtl_rank_candidates', 'vcd_inspect', 'rtl_compare_cycles', 'rtl_rag_query'],
         });
       } catch {
         // Non-fatal: role guard in tools.guard still enforces isolation.
@@ -2120,11 +3172,15 @@ export function apply(ctx, config = {}) {
     stationPre.chefPreset = role || stationPre.chefPreset || 'rtl-orchestrator';
     stationPre.chefLabel = ROLE_LABELS_VI[stationPre.chefPreset] || stationPre.chefPreset;
     const callId = exec.callId || exec.id || randomUUID().slice(0, 8);
+    const preCrudOp = classifyCrudOp(exec.name, exec.arguments || {});
+    const preFileTargets = extractToolFilePaths(exec.name, exec.arguments || {}, cwd);
     stationPre.toolCalls.push({
       callId,
       tool: exec.name,
       label: TOOL_LABELS_VI[exec.name] || exec.name,
       argsSummary: summarizeToolArgs(exec.arguments),
+      ...(preCrudOp ? { crudOp: preCrudOp } : {}),
+      ...(preFileTargets.length > 0 ? { fileTargets: preFileTargets } : {}),
       status: 'running',
       resultSummary: '',
       startedAt: Date.now(),
@@ -2261,6 +3317,8 @@ export function apply(ctx, config = {}) {
       { decisionRouter: router }
     );
     const postState = loadState(cwd);
+    const rootSidPost = resolveRootSessionId(exec.agent);
+    if (rootSidPost) recordSessionOwnershipOnState(cwd, rootSidPost);
     const stIdPost = resolveKitchenStationId({
       role,
       toolName: exec.name,
@@ -2278,17 +3336,28 @@ export function apply(ctx, config = {}) {
       const postRole = role || (postAid ? agentMetaById.get(postAid)?.role : null) || (isChildSubagent(exec.agent) ? 'subagent-worker' : 'rtl-orchestrator');
       applyAgentComputePolicy(exec.agent, { cwd, role: postRole, trigger: 'post_tool_failure' });
     }
-    const summaryText = summarizeToolResult(responseText) || (isErr ? clipText(res.reason, 140) : 'Hoàn tất');
+    const summaryText = summarizeToolResult(responseText) || (isErr ? clipText(res.reason, 140) : 'Done');
+    const postCrudOp = classifyCrudOp(exec.name, exec.arguments || {}, responseText.slice(0, 400));
+    let postFileTargets = extractToolFilePaths(exec.name, exec.arguments || {}, cwd);
+    if (postFileTargets.length === 0 && responseText) {
+      postFileTargets = extractToolFilePaths(exec.name, { text: responseText.slice(0, 400) }, cwd).slice(0, 2);
+    }
     if (matchCall) {
       matchCall.status = isErr ? 'error' : 'done';
       matchCall.resultSummary = summaryText;
       matchCall.durationMs = matchCall.startedAt ? Math.max(1, Date.now() - matchCall.startedAt) : undefined;
+      if (postCrudOp && !matchCall.crudOp) matchCall.crudOp = postCrudOp;
+      if (postFileTargets.length > 0 && (!Array.isArray(matchCall.fileTargets) || matchCall.fileTargets.length === 0)) {
+        matchCall.fileTargets = postFileTargets;
+      }
     } else {
       stationPost.toolCalls.push({
         callId: callId || randomUUID().slice(0, 8),
         tool: exec.name,
         label: TOOL_LABELS_VI[exec.name] || exec.name,
         argsSummary: summarizeToolArgs(exec.arguments),
+        ...(postCrudOp ? { crudOp: postCrudOp } : {}),
+        ...(postFileTargets.length > 0 ? { fileTargets: postFileTargets } : {}),
         status: isErr ? 'error' : 'done',
         resultSummary: summaryText,
         ts: new Date().toISOString(),
@@ -2296,7 +3365,7 @@ export function apply(ctx, config = {}) {
       if (stationPost.toolCalls.length > 18) stationPost.toolCalls = stationPost.toolCalls.slice(-18);
     }
     if (exec.name === 'subagent' && exec.arguments?.prompt && !isErr) {
-      stationPost.handoffNote = clipText(`Chuyển gói yêu cầu tới ${exec.arguments.label || exec.arguments.agentPreset || 'tác tử'}: ${exec.arguments.prompt}`, 300);
+      stationPost.handoffNote = clipText(`Dispatched to ${exec.arguments.label || exec.arguments.agentPreset || 'subagent'}: ${exec.arguments.prompt}`, 300);
     }
     stationPost.updatedAt = new Date().toISOString();
     recordPacketEvent(cwd, stIdPost, exec.name);
@@ -2332,6 +3401,8 @@ export function apply(ctx, config = {}) {
     // Do NOT stop-block subagents (they handle their single subtask and return!)
     if (role && role !== 'rtl-orchestrator' && role !== 'spec2rtl-orchestrator') return;
     const res = await handleHookEvent('Stop', { cwd, agent_role: role }, cwd, { decisionRouter: router });
+    const rootSidStop = resolveRootSessionId(agent);
+    if (rootSidStop) recordSessionOwnershipOnState(cwd, rootSidStop);
     if (res.decision !== 'block') {
       if (parentId) {
         agentMetaById.delete(parentId);
@@ -2390,23 +3461,23 @@ export function apply(ctx, config = {}) {
     // Restrict subagent tools per role (use `deny` because `allow` rejects preset-scoped/absent tool names in @deepseek-ai/dsh-tools)
     // Also hide depth-forbidden delegation tools from ALL depth-1 child subagents (ACI Tool Schema Pruning)
     if (child.ctx?.tools?.restrict) {
-      const CHILD_DELEGATION_DENY = ['subagent', 'wait_agent', 'list_agents'];
+      const CHILD_DELEGATION_DENY = ['subagent', 'wait_agent', 'list_agents', 'workflow', 'ralph'];
       try {
         if (role === 'spec-architect' || role === 'pseudo-coder') {
           child.ctx.tools.restrict({
-            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
+            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv', 'rtl_formal_check', 'rtl_rank_candidates'],
           });
         } else if (role === 'spec-verifier') {
           child.ctx.tools.restrict({
-            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
+            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv', 'rtl_formal_check', 'rtl_rank_candidates'],
           });
         } else if (role === 'reflection-auditor') {
           child.ctx.tools.restrict({
-            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all'],
+            deny: [...CHILD_DELEGATION_DENY, 'python_golden_test', 'cpp_diff_test', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'rtl_rank_candidates'],
           });
         } else if (role === 'python-golden-coder') {
           child.ctx.tools.restrict({
-            deny: [...CHILD_DELEGATION_DENY, 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv'],
+            deny: [...CHILD_DELEGATION_DENY, 'cpp_diff_test', 'rtl_lint', 'rtl_sim', 'yosys_synth', 'quartus_compile', 'rtl_verify_all', 'yosys_equiv', 'rtl_formal_check', 'rtl_rank_candidates'],
           });
         } else {
           child.ctx.tools.restrict({
@@ -2440,13 +3511,171 @@ export function apply(ctx, config = {}) {
       for (const tc of station.toolCalls) {
         if (tc && tc.status === 'running') {
           tc.status = 'done';
-          if (!tc.resultSummary) tc.resultSummary = 'Hoàn tất';
+          if (!tc.resultSummary) tc.resultSummary = 'Done';
         }
       }
     }
     settleKitchenStations(cwd, { exceptStationIds: activeStationIdsForCwd(cwd) });
     station.updatedAt = new Date().toISOString();
     recordPacketEvent(cwd, stationId, 'subagent:end');
+    saveKitchenActivity(cwd);
+    studioEvents.emit('updated', { cwd });
+  });
+
+  // Observe-only DSH native `@deepseek-ai/dsh-workflow-ptc` event projection into Kitchen Activity, SSE & Timeline
+  const resolveWorkflowEventCwd = (ev) => {
+    if (ev?.cwd && typeof ev.cwd === 'string') return path.resolve(ev.cwd);
+    const sid = ev?.sessionId || ev?.parentSessionId || ev?.agentId;
+    if (sid && agentMetaById.get(sid)?.cwd) return agentMetaById.get(sid).cwd;
+    return lastActiveCwd || ctx.get?.('workingDirectory')?.defaultDirectory || process.cwd();
+  };
+  const findOrCreateWorkflowRun = (act, ev) => {
+    const runId = String(ev?.runId || ev?.workflowId || ev?.id || '').trim() || `wf-${Date.now().toString(36)}`;
+    let run = act.workflowRuns.find((r) => r.runId === runId);
+    if (!run) {
+      run = {
+        runId,
+        name: String(ev?.name || ev?.title || ev?.label || 'DSH Workflow').slice(0, 120),
+        status: 'running',
+        startedAt: Date.now(),
+        ts: new Date().toISOString(),
+        phases: [],
+        agents: [],
+        logs: [],
+      };
+      act.workflowRuns.push(run);
+      if (act.workflowRuns.length > 12) act.workflowRuns = act.workflowRuns.slice(-12);
+    }
+    return run;
+  };
+  const safeOnWorkflow = (evName, handler) => {
+    try {
+      if (typeof ctx.on === 'function') ctx.on(evName, handler);
+    } catch {
+      // Host may run without workflow-ptc plugin mounted
+    }
+  };
+
+  safeOnWorkflow('workflow/start', (ev) => {
+    const cwd = resolveWorkflowEventCwd(ev);
+    recordActiveCwd(cwd);
+    const act = getKitchenActivity(cwd);
+    const run = findOrCreateWorkflowRun(act, ev);
+    run.status = 'running';
+    run.startedAt = Date.now();
+    run.ts = new Date().toISOString();
+    const st = ensureKitchenStation(cwd, 'block_wave_sched');
+    st.status = 'running';
+    st.chefPreset = 'workflow-ptc';
+    st.chefLabel = 'DSH Workflow PTC';
+    st.inputBrief = clipText(run.name, 220);
+    st.updatedAt = run.ts;
+    recordPacketEvent(cwd, 'block_wave_sched', 'workflow:start');
+    saveKitchenActivity(cwd);
+    studioEvents.emit('updated', { cwd });
+  });
+
+  safeOnWorkflow('workflow/phase', (ev) => {
+    const cwd = resolveWorkflowEventCwd(ev);
+    const act = getKitchenActivity(cwd);
+    const run = (ev?.runId && act.workflowRuns.find((r) => r.runId === ev.runId))
+      || [...act.workflowRuns].reverse().find((r) => r.status === 'running')
+      || findOrCreateWorkflowRun(act, ev);
+    const phaseName = String(ev?.phase || ev?.name || 'phase').slice(0, 120);
+    const status = String(ev?.status || 'running');
+    const nowIso = new Date().toISOString();
+    const existing = [...run.phases].reverse().find((p) => p.name === phaseName && p.status === 'running');
+    if (existing && status !== 'running') {
+      existing.status = status;
+      existing.durationMs = existing.startedAt ? Math.max(1, Date.now() - existing.startedAt) : undefined;
+      existing.endedAt = nowIso;
+    } else {
+      run.phases.push({ name: phaseName, status, startedAt: Date.now(), ts: nowIso });
+      if (run.phases.length > 24) run.phases = run.phases.slice(-24);
+    }
+    const st = ensureKitchenStation(cwd, 'block_wave_sched');
+    st.liveReplyDraft = clipText(`Workflow phase: ${phaseName} (${status})`, 200);
+    st.updatedAt = nowIso;
+    recordPacketEvent(cwd, 'block_wave_sched', 'workflow:phase');
+    saveKitchenActivity(cwd);
+    studioEvents.emit('updated', { cwd });
+  });
+
+  safeOnWorkflow('workflow/log', (ev) => {
+    const cwd = resolveWorkflowEventCwd(ev);
+    const act = getKitchenActivity(cwd);
+    const run = (ev?.runId && act.workflowRuns.find((r) => r.runId === ev.runId))
+      || [...act.workflowRuns].reverse()[0];
+    if (!run) return;
+    const msg = clipText(ev?.message || ev?.text || ev?.line || '', 220);
+    if (!msg) return;
+    run.logs.push({ message: msg, level: ev?.level || 'info', ts: new Date().toISOString() });
+    if (run.logs.length > 20) run.logs = run.logs.slice(-20);
+    emitKitchenStreamThrottled(cwd);
+  });
+
+  safeOnWorkflow('workflow/agent-start', (ev) => {
+    const cwd = resolveWorkflowEventCwd(ev);
+    const act = getKitchenActivity(cwd);
+    const run = (ev?.runId && act.workflowRuns.find((r) => r.runId === ev.runId))
+      || [...act.workflowRuns].reverse().find((r) => r.status === 'running')
+      || findOrCreateWorkflowRun(act, ev);
+    const nowIso = new Date().toISOString();
+    run.agents.push({
+      id: String(ev?.agentId || ev?.id || randomUUID().slice(0, 8)),
+      preset: String(ev?.agentPreset || ev?.preset || 'rtl-workhorse'),
+      label: String(ev?.label || ev?.name || ev?.agentPreset || 'worker').slice(0, 100),
+      status: 'running',
+      startedAt: Date.now(),
+      ts: nowIso,
+    });
+    if (run.agents.length > 24) run.agents = run.agents.slice(-24);
+    recordPacketEvent(cwd, 'block_wave_sched', 'workflow:agent-start');
+    saveKitchenActivity(cwd);
+    studioEvents.emit('updated', { cwd });
+  });
+
+  safeOnWorkflow('workflow/agent-end', (ev) => {
+    const cwd = resolveWorkflowEventCwd(ev);
+    const act = getKitchenActivity(cwd);
+    const run = (ev?.runId && act.workflowRuns.find((r) => r.runId === ev.runId))
+      || [...act.workflowRuns].reverse()[0];
+    if (!run) return;
+    const aid = String(ev?.agentId || ev?.id || '');
+    const entry = (aid && [...run.agents].reverse().find((a) => a.id === aid))
+      || [...run.agents].reverse().find((a) => a.status === 'running');
+    if (entry) {
+      entry.status = ev?.ok === false || ev?.error ? 'error' : 'done';
+      entry.durationMs = entry.startedAt ? Math.max(1, Date.now() - entry.startedAt) : undefined;
+      entry.endedAt = new Date().toISOString();
+    }
+    saveKitchenActivity(cwd);
+    studioEvents.emit('updated', { cwd });
+  });
+
+  safeOnWorkflow('workflow/end', (ev) => {
+    const cwd = resolveWorkflowEventCwd(ev);
+    const act = getKitchenActivity(cwd);
+    const run = (ev?.runId && act.workflowRuns.find((r) => r.runId === ev.runId))
+      || [...act.workflowRuns].reverse().find((r) => r.status === 'running');
+    const isErr = Boolean(ev?.ok === false || ev?.error || ev?.status === 'error');
+    const nowIso = new Date().toISOString();
+    if (run) {
+      run.status = isErr ? 'error' : 'done';
+      run.durationMs = run.startedAt ? Math.max(1, Date.now() - run.startedAt) : undefined;
+      run.endedAt = nowIso;
+      for (const p of run.phases) {
+        if (p.status === 'running') p.status = isErr ? 'error' : 'done';
+      }
+      for (const a of run.agents) {
+        if (a.status === 'running') a.status = isErr ? 'error' : 'done';
+      }
+    }
+    const st = ensureKitchenStation(cwd, 'block_wave_sched');
+    st.status = isErr ? 'warning' : 'done';
+    st.handoffNote = clipText(ev?.summary || (isErr ? `Workflow failed: ${ev?.error || 'failed'}` : `Workflow complete (${run?.name || 'DSH'})`), 240);
+    st.updatedAt = nowIso;
+    recordPacketEvent(cwd, 'block_wave_sched', 'workflow:end');
     saveKitchenActivity(cwd);
     studioEvents.emit('updated', { cwd });
   });

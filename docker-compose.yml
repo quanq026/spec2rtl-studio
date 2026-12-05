@@ -5,15 +5,18 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: spec2rtl-studio
+    init: true
     restart: unless-stopped
     mem_limit: ${SPEC2RTL_MEM_LIMIT:-2g}
     ports:
       - "127.0.0.1:${SPEC2RTL_PORT:-3080}:3080"
+      - "127.0.0.1:${SPEC2RTL_OAUTH_PORT:-1455}:1455"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
       SPEC2RTL_HOST: container
       SPEC2RTL_PORT: "3080"
+      SPEC2RTL_OAUTH_BIND_HOST: ${SPEC2RTL_OAUTH_BIND_HOST:-0.0.0.0}
       SPEC2RTL_PUBLIC_URL: ${SPEC2RTL_PUBLIC_URL:-http://127.0.0.1:3080/}
       SPEC2RTL_TRUSTED_HOSTS: ${SPEC2RTL_TRUSTED_HOSTS:-}
       SPEC2RTL_CODE_MODE: ${SPEC2RTL_CODE_MODE:-on}

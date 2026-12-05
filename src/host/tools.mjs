@@ -35,6 +35,7 @@ import {
   auditAntiVectorMemorization,
   normalizeRelPath,
   normalizeDictionaryEntries,
+  extractVerilogModuleSignatures,
 } from '../core/engine.mjs';
 import {
   QUARTUS_DEFAULTS,
@@ -45,9 +46,25 @@ import {
   parseQuartusMapReport,
   verifyQuartusSimVcdOutputs,
 } from '../core/quartus-project.mjs';
-import { inspectVcdDelta, compareCycles4State, generateGoldenVerilogTestbench, parseJsonPreservingLargeInts } from '../core/vcd-and-cycles.mjs';
+import {
+  inspectVcdDelta,
+  parseVcdSparse,
+  compareCycles4State,
+  generateGoldenVerilogTestbench,
+  parseGoldenVectorBits,
+  parseJsonPreservingLargeInts,
+} from '../core/vcd-and-cycles.mjs';
 import { retrieveHardwarePatterns, formatRagContextBlock } from '../rag/rag-corpus.mjs';
-import { runEdaCommand, resolveEdaTool, resolvePythonTestRunner, getVerilatorMajorVersion, parseYosysStatOutput, winPathToWsl } from './eda-runner.mjs';
+import { extractDocumentToMarkdown } from '../core/global-docs.mjs';
+import {
+  runEdaCommand,
+  resolveEdaTool,
+  resolvePythonTestRunner,
+  getVerilatorMajorVersion,
+  parseYosysStatOutput,
+  extractYosysCoiSlice,
+  winPathToWsl,
+} from './eda-runner.mjs';
 
 function resolveDefineTool() {
   return resolveDshDep('@deepseek-ai/dsh-tools').defineTool;
@@ -149,6 +166,99 @@ function buildAutoVcdFailureSnippet(cwd, targetMod, rawOutput) {
   }
 }
 
+/**
+ * Identify the failing RTL output port from Golden Oracle / testbench failure logs for Yosys COI slicing.
+ */
+function detectFailedOutputPort(rawOutput, goldenSpec, cwd, targetMod) {
+  const text = String(rawOutput || '');
+  let outputPorts = (goldenSpec?.ports || [])
+    .filter((p) => String(p.dir || '').toUpperCase() === 'OUTPUT')
+    .map((p) => String(p.name || '').trim())
+    .filter(Boolean);
+
+  if (outputPorts.length === 0 && cwd && targetMod) {
+    const dictRaw = readJsonSafe(path.join(cwd, STATE_DIR, DICT_FILE), null);
+    if (dictRaw) {
+      const entries = normalizeDictionaryEntries(dictRaw);
+      const de = entries.find((e) => e.name === targetMod)
+        || entries.find((e) => String(e.name || '').toLowerCase() === String(targetMod).toLowerCase());
+      if (de && Array.isArray(de.outputs)) {
+        outputPorts = de.outputs
+          .map((p) => (typeof p === 'string' ? p.split(/[:\s]/)[0].trim() : String(p?.name || '').trim()))
+          .filter(Boolean);
+      }
+    }
+  }
+
+  const failLines = text
+    .split(/\r?\n/)
+    .filter((l) => /(?:FAIL|MISMATCH|ERROR|exp|expected|got|actual)/i.test(l));
+  const searchText = failLines.length > 0 ? failLines.join('\n') : text;
+
+  // Prefer matching known contract output ports inside failure lines
+  for (const port of outputPorts) {
+    const escaped = port.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`).test(searchText)) return port;
+  }
+  const explicitMatch =
+    searchText.match(/\bport\s*[=:]\s*([A-Za-z_]\w*)/i) ||
+    searchText.match(/MISMATCH[^\r\n]*?\b([A-Za-z_]\w+)\s*(?:=|!=|exp|got)/i) ||
+    searchText.match(/\b([A-Za-z_]\w+)\s*(?:expected|exp|got)\s*[=:]/i);
+  if (explicitMatch && /^[A-Za-z_]\w*$/.test(explicitMatch[1])) {
+    const cand = explicitMatch[1];
+    if (!/^(?:vec|cycle|time|pass|fail|mismatch|error|expected|actual|got|exp)$/i.test(cand)) return cand;
+  }
+  if (outputPorts.length === 1) return outputPorts[0];
+  return outputPorts[0] || null;
+}
+
+/**
+ * Resolve module ports + reset polarity from info_dictionary.json or ANSI Verilog header for non-invasive Formal BMC wrappers.
+ */
+function resolveFormalModuleInterface(cwd, files, top) {
+  const dictRaw = readJsonSafe(path.join(cwd, STATE_DIR, DICT_FILE), null);
+  if (dictRaw) {
+    const entries = normalizeDictionaryEntries(dictRaw);
+    const de = entries.find((e) => e.name === top)
+      || entries.find((e) => String(e.name || '').toLowerCase() === String(top).toLowerCase());
+    if (de) {
+      const ports = [
+        ...(Array.isArray(de.inputs) ? de.inputs : []).map((p) => ({
+          name: typeof p === 'string' ? p.split(/[:\s]/)[0].trim() : String(p?.name || '').trim(),
+          width: typeof p === 'string' ? 1 : Math.max(1, Number(p?.width || 1)),
+          dir: 'input',
+        })),
+        ...(Array.isArray(de.outputs) ? de.outputs : []).map((p) => ({
+          name: typeof p === 'string' ? p.split(/[:\s]/)[0].trim() : String(p?.name || '').trim(),
+          width: typeof p === 'string' ? 1 : Math.max(1, Number(p?.width || 1)),
+          dir: 'output',
+        })),
+      ].filter((p) => p.name);
+      if (ports.length > 0) {
+        return { ports, resetPolarity: String(de.reset_polarity || 'none') };
+      }
+    }
+  }
+  for (const f of Array.isArray(files) ? files : []) {
+    const abs = path.isAbsolute(f) ? f : path.resolve(cwd, f);
+    if (!fs.existsSync(abs)) continue;
+    try {
+      const src = fs.readFileSync(abs, 'utf8');
+      const sigs = extractVerilogModuleSignatures(src);
+      const hit = sigs.find((s) => s.name === top);
+      if (hit && hit.ports.length > 0) {
+        return {
+          ports: hit.ports.map((p) => ({ name: p.name, dir: p.dir, width: Math.max(1, Number(p.width || 1)) })),
+          resetPolarity: 'auto',
+        };
+      }
+    } catch {
+      // Try next file
+    }
+  }
+  return null;
+}
+
 const simLocksByCwd = new Map();
 const quartusLocksByCwd = new Map();
 
@@ -166,6 +276,196 @@ async function withWorkspaceLock(lockMap, cwd, fn) {
     release();
     if (lockMap.get(key) === tail) lockMap.delete(key);
   }
+}
+
+/**
+ * Fallback cycle-accurate Golden Vector simulation using Yosys `sat -seq ... -show-ports -dump_vcd`
+ * (works on embedded `@yowasp/yosys` WASM when native/WSL `iverilog`/`vvp` is unavailable).
+ */
+async function runYosysSatGoldenSim(cwd, designFiles, goldenSpec, yosysTarget, generatedTbRel, exec) {
+  const top = goldenSpec.top;
+  const maxVecs = Math.min(goldenSpec.vectors.length, 48);
+  const vecs = goldenSpec.vectors.slice(0, maxVecs);
+  if (vecs.length === 0) {
+    return {
+      ok: false,
+      available: true,
+      stage: 'golden_oracle',
+      backend: yosysTarget.backend,
+      exitCode: 2,
+      generated_tb: generatedTbRel,
+      summary: `Yosys SAT Golden Sim (${top}): no golden vectors available to evaluate.`,
+    };
+  }
+
+  const inputPorts = [];
+  const outputPorts = [];
+  for (const p of goldenSpec.ports || []) {
+    if (!p?.name) continue;
+    const width = Math.max(1, Number(p.width || 1));
+    const dir = String(p.dir || p.direction || 'INPUT').toUpperCase();
+    if (dir === 'OUTPUT') outputPorts.push({ name: String(p.name), width });
+    else inputPorts.push({ name: String(p.name), width });
+  }
+
+  const rawClockDomain = String(goldenSpec.clockDomain || '').trim();
+  const clockName =
+    rawClockDomain && !/^(?:combinational|comb|none|async)$/i.test(rawClockDomain)
+      ? (inputPorts.find((p) => p.name === rawClockDomain)?.name || rawClockDomain)
+      : null;
+  const nonClockInputs = inputPorts.filter((p) => p.name !== clockName);
+  const readInputVal = (v, portName) => v?.[portName] ?? v?.inputs?.[portName] ?? v?.in?.[portName];
+  const readExpectedObj = (v) => v?.expected_outputs || v?.outputs || v?.expected || v?.out || null;
+
+  const resetPolarity = String(goldenSpec.resetPolarity || 'none').toLowerCase();
+  const isMealyClocked = Boolean(clockName && goldenSpec.latencyCycles === 0);
+  const syncResetActiveBit = resetPolarity === 'sync_active_low' ? '0' : resetPolarity === 'sync_active_high' ? '1' : null;
+  const syncResetPort = syncResetActiveBit
+    ? nonClockInputs.find((p) =>
+        syncResetActiveBit === '0'
+          ? /^(?:rst_n|reset_n|aresetn|preset_n|s_rst_n)$/i.test(p.name)
+          : /^(?:rst|reset|s_rst)$/i.test(p.name)
+      ) || nonClockInputs.find((p) => /rst|reset/i.test(p.name)) || null
+    : null;
+  const isSyncResetAsserted = (vec) => {
+    if (!syncResetPort || !syncResetActiveBit) return false;
+    const raw = readInputVal(vec, syncResetPort.name);
+    if (raw === undefined || raw === null) return false;
+    return parseGoldenVectorBits(raw, syncResetPort.width, { allowUnknown: true }) === syncResetActiveBit;
+  };
+
+  const seqSteps = clockName ? vecs.length + 1 : vecs.length;
+  const setAtFlags = [];
+  const pushStepInputs = (stepNum, vec) => {
+    for (const p of nonClockInputs) {
+      const rawBits = parseGoldenVectorBits(readInputVal(vec, p.name), p.width, { allowUnknown: true });
+      const concreteBits = rawBits.replace(/[^01]/g, '0');
+      setAtFlags.push(`-set-at ${stepNum} ${p.name} ${p.width}'b${concreteBits}`);
+    }
+  };
+  for (let ci = 0; ci < vecs.length; ci++) {
+    pushStepInputs(ci + 1, vecs[ci]);
+  }
+  if (clockName) {
+    pushStepInputs(seqSteps, vecs[vecs.length - 1]);
+  }
+
+  ensureSpec2RtlDir(cwd);
+  const vcdAbs = path.join(cwd, STATE_DIR, `sim_${top}.vcd`);
+  const isWsl = yosysTarget.backend === 'wsl';
+  const mapPath = (p) => (isWsl && /^[A-Za-z]:[\\/]/.test(String(p)) ? winPathToWsl(String(p)) : String(p).replace(/\\/g, '/'));
+  const readCmds = designFiles
+    .filter((f) => /\.(v|sv|vh|svh)$/i.test(String(f)))
+    .map((f) => `read_verilog -sv "${mapPath(f).replace(/"/g, '\\"')}"`)
+    .join('; ');
+  const vcdForYosys = mapPath(vcdAbs).replace(/"/g, '\\"');
+  const script =
+    `${readCmds}; prep -top ${top} -flatten; async2sync; ` +
+    `sat -seq ${seqSteps} -set-init-zero ${setAtFlags.join(' ')} -show-ports -dump_vcd "${vcdForYosys}"`;
+
+  const yRes = await withWorkspaceLock(simLocksByCwd, cwd, () =>
+    runEdaCommand('yosys', ['-p', script], { cwd, timeoutMs: 45000, signal: exec?.signal })
+  );
+  const rawOut = [yRes.stdout, yRes.stderr].filter(Boolean).join('\n');
+  if (!yRes.ok || !/SAT solving finished - model found/i.test(rawOut)) {
+    return {
+      ok: false,
+      available: true,
+      stage: 'simulate',
+      backend: yRes.backend,
+      exitCode: yRes.exitCode || 1,
+      generated_tb: generatedTbRel,
+      summary: [
+        `Yosys SAT Simulation FAILED for "${top}" (iverilog unavailable; embedded ${yRes.backend} fallback):`,
+        rawOut.split(/\r?\n/).slice(-14).join('\n'),
+        `[backend: ${yRes.backend || 'none'} | exit code: ${yRes.exitCode || 1}]`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 4000),
+    };
+  }
+
+  const portBinsByStep = new Map();
+  for (const line of String(yRes.stdout || '').split(/\r?\n/)) {
+    const m = line.match(/^\s*(\d+)\s+\\(\S+)\s+\S+\s+\S+\s+([01xzXZ-]+)\s*$/);
+    if (!m) continue;
+    const step = Number(m[1]);
+    const sigName = m[2];
+    const binStr = m[3].toLowerCase();
+    if (!portBinsByStep.has(step)) portBinsByStep.set(step, new Map());
+    portBinsByStep.get(step).set(sigName, binStr);
+  }
+
+  for (let ci = 0; ci < vecs.length; ci++) {
+    const vec = vecs[ci] || {};
+    const expObj = readExpectedObj(vec);
+    if (!expObj || typeof expObj !== 'object') continue;
+    const sampleStep = !clockName
+      ? ci + 1
+      : isMealyClocked && !(ci === 0 && isSyncResetAsserted(vecs[0])) && vec?.sample_phase !== 'post_edge'
+        ? ci + 1
+        : ci + 2;
+    const stepMap = portBinsByStep.get(sampleStep);
+    if (!stepMap) continue;
+
+    for (const p of outputPorts) {
+      const expRaw = expObj[p.name];
+      if (expRaw === undefined || expRaw === null) continue;
+      const expBits = parseGoldenVectorBits(expRaw, p.width, { allowUnknown: true });
+      if (/^[xz]+$/.test(expBits)) continue;
+      const gotRaw = stepMap.get(p.name);
+      if (!gotRaw) continue;
+      const gotBits = gotRaw.length >= p.width ? gotRaw.slice(-p.width) : gotRaw.padStart(p.width, '0');
+      let matched = true;
+      for (let bi = 0; bi < p.width; bi++) {
+        const eb = expBits[bi];
+        if (eb === 'x' || eb === 'z') continue;
+        if (gotBits[bi] !== eb) {
+          matched = false;
+          break;
+        }
+      }
+      if (!matched) {
+        const mismatchLine = `GOLDEN_ORACLE_MISMATCH cycle=${ci} port=${p.name} got=${p.width}'b${gotBits} exp=${p.width}'b${expBits}`;
+        const vcdSnippet = buildAutoVcdFailureSnippet(cwd, top, mismatchLine);
+        const coiRes = await extractYosysCoiSlice(cwd, designFiles, top, p.name, { signal: exec?.signal });
+        return {
+          ok: false,
+          available: true,
+          stage: 'golden_oracle',
+          backend: yRes.backend,
+          exitCode: 2,
+          generated_tb: generatedTbRel,
+          coi: coiRes?.ok ? coiRes : null,
+          summary: [
+            `Golden Oracle FAILED on "${top}" (${vecs.length} golden vectors via ${yRes.backend}):`,
+            mismatchLine,
+            vcdSnippet,
+            coiRes?.summary || '',
+            `[backend: ${yRes.backend || 'none'} | exit code: 2]`,
+          ]
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 4000),
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    available: true,
+    stage: 'simulate',
+    backend: yRes.backend,
+    exitCode: 0,
+    generated_tb: generatedTbRel,
+    summary: [
+      `GOLDEN_ORACLE_PASS: ${vecs.length} vectors verified on ${top} via Yosys SAT simulation`,
+      `[Golden Oracle: PASS (${vecs.length} vectors verified)]`,
+      `[backend: ${yRes.backend} | exit code: 0]`,
+    ].join('\n'),
+  };
 }
 
 export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
@@ -195,7 +495,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
     defineTool({
       name: 'spec_ingest',
       description:
-        'Stage 0 Pre-Ingest: parse a hardware specification (.md, .txt, .json, or .pdf) into .spec2rtl/ingested_spec.json with bit-widths, register tables, clock/reset hints, and headings.',
+        'Stage 0 Pre-Ingest: parse a hardware specification (.md, .txt, .json, .pdf, .docx, .xlsx, .pptx, .html) into .spec2rtl/ingested_spec.json with bit-widths, register tables, clock/reset hints, and headings.',
       parameters: {
         spec_path: { type: 'string', required: true, description: 'Relative or workspace path to specification file' },
         spec_text: { type: 'string', description: 'Optional raw specification Markdown/text to write to spec_path before ingesting when starting from a chat prompt in an empty workspace' },
@@ -224,37 +524,15 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
 
         let rawText = '';
         let extractedTextPath = null;
-        if (abs.toLowerCase().endsWith('.pdf')) {
-          const pyCode = [
-            'import sys, pypdf',
-            'r = pypdf.PdfReader(sys.argv[1])',
-            'parts = []',
-            'for i, p in enumerate(r.pages):',
-            '    try: txt = p.extract_text(extraction_mode="layout") or ""',
-            '    except Exception: txt = p.extract_text() or ""',
-            '    parts.append(f"\\n--- [PAGE {i + 1}] ---\\n{txt}")',
-            'print("\\n".join(parts))',
-          ].join('\n');
-          let pyRes = await runEdaCommand('python', ['-c', pyCode, abs], {
-            cwd,
-            timeoutMs: 25000,
-            preferWsl: false,
-            signal: exec?.signal,
-          });
-          if (!pyRes.ok) {
-            pyRes = await runEdaCommand('python3', ['-c', pyCode, abs], {
-              cwd,
-              timeoutMs: 25000,
-              signal: exec?.signal,
-            });
+        let extractionEngine = null;
+        const lowerExt = path.extname(abs).toLowerCase();
+        if (['.pdf', '.docx', '.xlsx', '.xls', '.pptx', '.html', '.htm', '.rtf', '.epub', '.msg'].includes(lowerExt)) {
+          const conv = await extractDocumentToMarkdown(abs, { cwd, signal: exec?.signal });
+          if (!conv.ok) {
+            return { ok: false, summary: conv.error || `Error extracting ${lowerExt} specification.` };
           }
-          if (!pyRes.ok) {
-            return {
-              ok: false,
-              summary: `Error extracting PDF via pypdf (${pyRes.stderr || 'install pypdf or supply Markdown/text spec'}).`,
-            };
-          }
-          rawText = pyRes.stdout;
+          rawText = conv.markdown;
+          extractionEngine = conv.engine;
           ensureSpec2RtlDir(cwd);
           extractedTextPath = `${STATE_DIR}/${SPEC_EXTRACTED_FILE}`;
           atomicWriteFileSync(path.join(cwd, STATE_DIR, SPEC_EXTRACTED_FILE), rawText);
@@ -265,12 +543,13 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
         const rel = normalizeRelPath(cwd, abs);
         const ingested = ingestSpecText(cwd, rel, rawText, { extractedTextPath });
         const extractedHint = extractedTextPath
-          ? ` Extracted full text -> ${extractedTextPath} (use read/grep on ${extractedTextPath} for exact section spans, tables, and test vectors).`
+          ? ` Extracted full text (${extractionEngine}) -> ${extractedTextPath} (use read/grep on ${extractedTextPath} for exact section spans, tables, and test vectors).`
           : '';
         return {
           ok: true,
           spec_path: rel,
           extracted_text_path: extractedTextPath,
+          ...(extractionEngine ? { extraction_engine: extractionEngine } : {}),
           char_count: ingested.char_count,
           table_count: ingested.table_count,
           width_signals_count: ingested.width_signals.length,
@@ -379,7 +658,7 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
     defineTool({
       name: 'rtl_rag_query',
       description:
-        'Retrieve up to K <= 2 synthesizable IEEE 1800-2017 SystemVerilog or HLS reference patterns (zero-latch FSM, FIFO, AXI, UART, AES, etc.).',
+        'Retrieve up to K <= 2 matching snippets from built-in synthesizable SystemVerilog/HLS reference patterns AND user-uploaded Global Docs (Settings -> Global Docs).',
       parameters: {
         query: { type: 'string', required: true, description: 'Hardware concept or module keywords' },
         limit: { type: 'number', description: 'Max results (capped at 2)' },
@@ -580,6 +859,44 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           ['--lint-only', '-Wall', '-Wno-DECLFILENAME', '-Wno-TIMESCALEMOD', ...v5CompatFlags, ...topArgs, ...lintTargets],
           { cwd, timeoutMs: 30000, signal: exec?.signal }
         );
+        if (!res.available) {
+          const yosysTarget = await resolveEdaTool('yosys');
+          if (yosysTarget.found) {
+            const isWsl = yosysTarget.backend === 'wsl';
+            const readCmds = lintTargets
+              .filter((f) => /\.(v|sv|vh|svh)$/i.test(String(f)))
+              .map((f) => {
+                const p = isWsl && /^[A-Za-z]:[\\/]/.test(String(f)) ? winPathToWsl(String(f)) : String(f).replace(/\\/g, '/');
+                return `read_verilog -sv "${p.replace(/"/g, '\\"')}"`;
+              })
+              .join('; ');
+            const hierCmd = resolvedTop ? `hierarchy -check -top ${resolvedTop}` : 'hierarchy -check -auto-top';
+            const yScript = `${readCmds}; ${hierCmd}; proc; check -assert`;
+            const yRes = await runEdaCommand('yosys', ['-p', yScript], { cwd, timeoutMs: 30000, signal: exec?.signal });
+            const yRaw = [yRes.stdout, yRes.stderr].filter(Boolean).join('\n');
+            const yStats = parseYosysStatOutput(yRaw);
+            const lintOk = Boolean(yRes.ok && yStats.latch_count === 0);
+            const latchMsg = yStats.latch_count > 0
+              ? `ERROR: Inferred ${yStats.latch_count} latch(es)! Assign default values to every signal at the top of always @(*) / always_comb and include a default: branch.`
+              : '';
+            return {
+              ok: lintOk,
+              available: true,
+              backend: yRes.backend,
+              exitCode: lintOk ? 0 : (yRes.exitCode || 1),
+              summary: [
+                filterNote,
+                `[Verilator unavailable — ran Yosys structural lint via ${yRes.backend}]`,
+                latchMsg,
+                !lintOk ? yRaw.split(/\r?\n/).slice(-18).join('\n') : 'Yosys structural lint clean (0 errors, 0 latches).',
+                `[backend: ${yRes.backend || 'none'} | exit code: ${lintOk ? 0 : (yRes.exitCode || 1)}]`,
+              ]
+                .filter(Boolean)
+                .join('\n')
+                .slice(0, 4000),
+            };
+          }
+        }
         const rawText = [res.stdout, res.stderr].filter(Boolean).join('\n');
         const hints = [];
         if (!res.ok) {
@@ -716,6 +1033,23 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
             timeoutMs: 30000,
             signal: exec?.signal,
           });
+          if (!cRes.available) {
+            const yosysTarget = await resolveEdaTool('yosys');
+            if (yosysTarget.found && goldenSpec && designFiles.length > 0) {
+              return runYosysSatGoldenSim(cwd, designFiles, goldenSpec, yosysTarget, generatedTbRel, exec);
+            }
+            if (yosysTarget.found) {
+              return {
+                ok: false,
+                available: false,
+                stage: 'compile',
+                backend: yosysTarget.backend,
+                exitCode: 127,
+                generated_tb: generatedTbRel,
+                summary: `iverilog not found natively/WSL and no .spec2rtl/golden/${targetMod || '<top>'}_vectors.json found for embedded ${yosysTarget.backend} cycle simulation; generate golden vectors or install OSS CAD Suite / Docker.`,
+              };
+            }
+          }
           if (!cRes.available || !cRes.ok) {
             return {
               ok: false,
@@ -738,7 +1072,13 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
             })
           );
           if (!sRes.ok) {
-            const vcdSnippet = buildAutoVcdFailureSnippet(cwd, targetMod, `${sRes.stdout || ''}\n${sRes.stderr || ''}`);
+            const simLogs = `${sRes.stdout || ''}\n${sRes.stderr || ''}`;
+            const vcdSnippet = buildAutoVcdFailureSnippet(cwd, targetMod, simLogs);
+            const failedPort = targetMod ? detectFailedOutputPort(simLogs, goldenSpec, cwd, targetMod) : null;
+            const coiRes =
+              targetMod && failedPort && designFiles.length > 0
+                ? await extractYosysCoiSlice(cwd, designFiles, targetMod, failedPort, { signal: exec?.signal })
+                : null;
             return {
               ok: false,
               available: true,
@@ -746,7 +1086,14 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
               backend: sRes.backend,
               exitCode: sRes.exitCode,
               generated_tb: generatedTbRel,
-              summary: [sRes.stdout, sRes.stderr, vcdSnippet, `[backend: ${sRes.backend || 'none'} | exit code: ${sRes.exitCode}]`]
+              coi: coiRes?.ok ? coiRes : null,
+              summary: [
+                sRes.stdout,
+                sRes.stderr,
+                vcdSnippet,
+                coiRes?.summary || '',
+                `[backend: ${sRes.backend || 'none'} | exit code: ${sRes.exitCode}]`,
+              ]
                 .filter(Boolean)
                 .join('\n')
                 .slice(0, 4000),
@@ -797,7 +1144,13 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
               })
             );
             if (!osRes.ok || !/GOLDEN_ORACLE_PASS:/.test(osRes.stdout || '')) {
-              const vcdSnippet = buildAutoVcdFailureSnippet(cwd, goldenSpec.top, `${osRes.stdout || ''}\n${osRes.stderr || ''}`);
+              const oracleLogs = `${osRes.stdout || ''}\n${osRes.stderr || ''}`;
+              const vcdSnippet = buildAutoVcdFailureSnippet(cwd, goldenSpec.top, oracleLogs);
+              const failedPort = detectFailedOutputPort(oracleLogs, goldenSpec, cwd, goldenSpec.top);
+              const coiRes =
+                failedPort && designFiles.length > 0
+                  ? await extractYosysCoiSlice(cwd, designFiles, goldenSpec.top, failedPort, { signal: exec?.signal })
+                  : null;
               return {
                 ok: false,
                 available: true,
@@ -805,11 +1158,13 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
                 backend: osRes.backend,
                 exitCode: osRes.exitCode || 2,
                 generated_tb: generatedTbRel,
+                coi: coiRes?.ok ? coiRes : null,
                 summary: [
                   `Golden Oracle FAILED on "${goldenSpec.top}" (${goldenSpec.vectors.length} golden vectors — authoritative check uses locked golden vectors; do NOT edit tb/tb_*.sv, inspect .spec2rtl/sim_${goldenSpec.top}.vcd and fix rtl/${goldenSpec.top}.sv):`,
                   osRes.stdout,
                   osRes.stderr,
                   vcdSnippet,
+                  coiRes?.summary || '',
                   `[backend: ${osRes.backend || 'none'} | exit code: ${osRes.exitCode || 2}]`,
                 ]
                   .filter(Boolean)
@@ -936,12 +1291,13 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           return `"${p.replace(/"/g, '\\"')}"`;
         });
         const readCmds = mappedFiles.map((f) => `read_verilog -sv ${f}`).join('; ');
-        const script = `${readCmds}; hierarchy -check -top ${args.top}; proc; opt; memory; opt; stat`;
+        const script = `${readCmds}; hierarchy -check -top ${args.top}; proc; opt; memory; opt; stat; ltp -noff; scc -expect 0`;
 
         const res = await runEdaCommand('yosys', ['-p', script], { cwd, timeoutMs: 60000, signal: exec?.signal });
         const rawYosysOut = [res.stdout, res.stderr].filter(Boolean).join('\n');
         const stats = parseYosysStatOutput(rawYosysOut);
-        const latchFree = res.ok && stats.latch_count === 0;
+        const loopFree = (stats.comb_loops || 0) === 0;
+        const latchFree = res.ok && stats.latch_count === 0 && loopFree;
         const yosysHints = [];
         if (!res.ok) {
           let hasHeavyCombLoop = false;
@@ -984,8 +1340,9 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
         }
 
         const msg = [
-          `Yosys Synthesis (${args.top}) [${res.backend}]: ok=${latchFree}, cells=${stats.cells_total}, dff=${stats.dff_count}, latches=${stats.latch_count}, wires=${stats.wires}`,
+          `Yosys Synthesis (${args.top}) [${res.backend}]: ok=${latchFree}, cells=${stats.cells_total}, dff=${stats.dff_count}, latches=${stats.latch_count}, depth=${stats.logic_depth ?? 'n/a'}, loops=${stats.comb_loops ?? 0}, wires=${stats.wires}`,
           stats.latch_count > 0 ? `ERROR: Inferred ${stats.latch_count} latch(es)! Add default assignments in always @(*) and else/default branches.` : '',
+          !loopFree ? `ERROR: Combinational loop detected (${stats.comb_loops} SCC)! Break cyclic combinational assignments with a register.` : '',
           ...yosysHints,
           res.stderr ? res.stderr.trim() : '',
           stats.latch_warnings?.length ? stats.latch_warnings.join('\n') : '',
@@ -1000,6 +1357,8 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           backend: res.backend,
           exitCode: latchFree ? res.exitCode : (res.exitCode || 2),
           latch_count: stats.latch_count,
+          logic_depth: stats.logic_depth,
+          comb_loops: stats.comb_loops,
           stats,
           summary: msg,
         };
@@ -1456,6 +1815,15 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           type: 'boolean',
           description: 'Run quartus_fit + quartus_sta when Quartus runs (default: false)',
         },
+        assertions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional formal safety assertions verified in parallel via Yosys BMC (Gate 4)',
+        },
+        formal_depth: {
+          type: 'number',
+          description: 'Optional BMC depth when formal assertions are evaluated (default: 8)',
+        },
       },
       output: {
         schema: { type: 'object', additionalProperties: true },
@@ -1502,6 +1870,17 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
 
         const canRunSim = tbFiles.length > 0 || Boolean(loadModuleGoldenSpec(cwd, top));
         const hdlDesignFiles = designFiles.filter((f) => /\.(v|sv|vh|svh)$/i.test(String(f)));
+        let effectiveAssertions = (Array.isArray(args.assertions) ? args.assertions : [])
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        if (effectiveAssertions.length === 0) {
+          const dictRaw = readJsonSafe(path.join(cwd, STATE_DIR, DICT_FILE), null);
+          const dictEntry = normalizeDictionaryEntries(dictRaw).find((e) => e.name === top) || null;
+          if (Array.isArray(dictEntry?.assertions) && dictEntry.assertions.length > 0) {
+            effectiveAssertions = dictEntry.assertions.map((s) => String(s || '').trim()).filter(Boolean);
+          }
+        }
+        const shouldRunFormal = effectiveAssertions.length > 0 && hdlDesignFiles.length > 0;
 
         // Phase A (Fast-Fail Static Gate): run Verilator lint (~0.2s) BEFORE launching sim/Yosys/Quartus so syntax/width/unused-wire bugs never burn 60s timeouts
         const lintRes =
@@ -1532,6 +1911,8 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
               yosys_ok: false,
               quartus_ran: false,
               quartus_ok: true,
+              formal_ran: false,
+              formal_ok: true,
             },
             artifacts: null,
             stats: { latch_count: 0 },
@@ -1539,8 +1920,8 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           };
         }
 
-        // Phase B (Concurrent Closure): lint is clean -> launch simulation, Yosys 0-latch synthesis, and optional Quartus in parallel
-        const [simRes, yosysRes, qRes] = await Promise.all([
+        // Phase B (Concurrent Closure): lint is clean -> launch simulation, Yosys 0-latch synthesis, optional Quartus, and optional Formal BMC in parallel
+        const [simRes, yosysRes, qRes, formalRes] = await Promise.all([
           canRunSim
             ? registeredDefs.get('rtl_sim').execute({ files: [...designFiles, ...tbFiles], top }, exec)
             : Promise.resolve({ ok: true, skipped: true, summary: '[rtl_sim skipped: no tb_* or golden vectors found]' }),
@@ -1560,6 +1941,19 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
                   exec
                 )
             : Promise.resolve(null),
+          shouldRunFormal
+            ? registeredDefs
+                .get('rtl_formal_check')
+                .execute(
+                  {
+                    top,
+                    files: hdlDesignFiles,
+                    assertions: effectiveAssertions,
+                    depth: Number(args.formal_depth ?? 8),
+                  },
+                  exec
+                )
+            : Promise.resolve(null),
         ]);
 
         const lintOk = Boolean(lintRes?.ok);
@@ -1570,8 +1964,10 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
         const yosysOk = yosysRan ? Boolean(yosysRes?.ok) : true;
         const quartusRan = Boolean(shouldRunQuartus && qRes);
         const quartusOk = quartusRan ? Boolean(qRes?.ok) : true;
+        const formalRan = Boolean(shouldRunFormal && formalRes && formalRes.available !== false);
+        const formalOk = formalRan ? Boolean(formalRes?.ok) : true;
         const latchCount = Math.max(Number(yosysRes?.latch_count ?? 0), Number(qRes?.latch_count ?? 0));
-        const ok = Boolean(lintOk && (!simRan || simOk) && yosysOk && quartusOk && latchCount === 0);
+        const ok = Boolean(lintOk && (!simRan || simOk) && yosysOk && quartusOk && formalOk && latchCount === 0);
         const gates = {
           lint_ok: lintOk,
           sim_ran: simRan,
@@ -1580,14 +1976,18 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           yosys_ok: yosysOk,
           quartus_ran: quartusRan,
           quartus_ok: quartusOk,
+          formal_ran: formalRan,
+          formal_ok: formalOk,
         };
-        const stats = quartusRan && qRes?.stats ? qRes.stats : yosysRes?.stats || { latch_count: latchCount };
+        const stats = quartusRan && qRes?.stats
+          ? { ...qRes.stats, logic_depth: yosysRes?.stats?.logic_depth ?? null, comb_loops: yosysRes?.stats?.comb_loops ?? 0 }
+          : yosysRes?.stats || { latch_count: latchCount };
 
         let summary;
         if (ok) {
           summary = [
             `rtl_verify_all (${top}): ok=true, latches=0`,
-            `Lint: PASS | Sim: ${simRan ? `PASS${generatedTbRel ? ` (auto ${generatedTbRel})` : ''}` : 'VWF'} | Yosys: ${yosysRan ? `PASS (cells=${yosysRes?.stats?.cells_total ?? 0}, latches=0)` : 'skipped'}`,
+            `Lint: PASS | Sim: ${simRan ? `PASS${generatedTbRel ? ` (auto ${generatedTbRel})` : ''}` : 'VWF'} | Yosys: ${yosysRan ? `PASS (cells=${yosysRes?.stats?.cells_total ?? 0}, depth=${yosysRes?.stats?.logic_depth ?? 'n/a'}, latches=0)` : 'skipped'}${formalRan ? ` | Formal BMC: PASS (${effectiveAssertions.length} asserts)` : ''}`,
             quartusRan
               ? `Quartus II 13.0sp1 (${qRes.family} ${qRes.device}): PASS (LE=${qRes.stats?.total_logic_elements ?? 0}, Reg=${qRes.stats?.total_registers ?? 0}, Pins=${qRes.stats?.total_pins ?? 0}${qRes.stats?.vcd_check?.verified ? `, VCD=${qRes.stats.vcd_check.checkedCycles}c` : ''})`
               : '',
@@ -1602,8 +2002,9 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           if (simRan && !simOk) failParts.push(`[rtl_sim]\n${simRes?.summary || 'Simulation failure'}`);
           if (yosysRan && !yosysOk) failParts.push(`[yosys_synth]\n${yosysRes?.summary || 'Synthesis failure'}`);
           if (quartusRan && !quartusOk) failParts.push(`[quartus_compile]\n${qRes?.summary || 'Quartus failure'}`);
+          if (formalRan && !formalOk) failParts.push(`[rtl_formal_check]\n${formalRes?.summary || 'Formal BMC counterexample'}`);
           summary = [
-            `rtl_verify_all (${top}): ok=false, lint=${lintOk}, sim=${simOk}, yosys=${yosysOk}, quartus=${quartusOk}, latches=${latchCount}`,
+            `rtl_verify_all (${top}): ok=false, lint=${lintOk}, sim=${simOk}, yosys=${yosysOk}, quartus=${quartusOk}${formalRan ? `, formal=${formalOk}` : ''}, latches=${latchCount}`,
             ...failParts,
             '[exit code: 1]',
           ]
@@ -1621,6 +2022,8 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
           latch_count: latchCount,
           sim_ok: simOk,
           generated_tb: generatedTbRel,
+          ...(simRes?.coi ? { coi: simRes.coi } : {}),
+          ...(formalRes?.cex_vectors_path ? { cex_vectors_path: formalRes.cex_vectors_path, cex_vectors_count: formalRes.cex_vectors_count } : {}),
           gates,
           artifacts: qRes?.artifacts || null,
           stats,
@@ -1700,6 +2103,435 @@ export function registerRtlTools(ctx, resolveCwdFn, options = {}) {
             .filter(Boolean)
             .join('\n')
             .slice(0, 4000),
+        };
+      },
+    })
+  );
+
+  // 15. Zero-Install Yosys Built-in Formal Bounded Model Checker (EzSAT `sat -prove-asserts`)
+  register(
+    defineTool({
+      name: 'rtl_formal_check',
+      description:
+        'Prove hardware safety invariants mathematically across all possible inputs up to `depth` cycles using Yosys built-in EzSAT (`sat -prove-asserts -set-assumes`). Generates a non-invasive temporary wrapper in os.tmpdir() so rtl/*.sv stays pure Verilog-2001 for Quartus II 13.0sp1. On violation, saves counterexample VCD to .spec2rtl/formal_cex_<top>.vcd.',
+      parameters: {
+        top: { type: 'string', required: true, description: 'Top RTL module name to verify' },
+        files: { type: 'array', items: { type: 'string' }, required: true, description: 'Synthesizable RTL .v/.sv source files (no testbenches)' },
+        assertions: { type: 'array', items: { type: 'string' }, description: 'Boolean Verilog invariant expressions that must hold outside reset (e.g. ["q <= 4\'d9", "!(full && empty)"])' },
+        assumptions: { type: 'array', items: { type: 'string' }, description: 'Optional input environment assumptions (`assume(...)`)' },
+        reset_expr: { type: 'string', description: 'Optional active-reset guard expression (e.g. "!rst_n" or "rst"); pass "" to disable reset masking' },
+        depth: { type: 'number', description: 'Sequential BMC unrolling depth in cycles (1-32, default: 10)' },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_args, val) => [{ type: 'text', text: val.summary || JSON.stringify(val) }],
+        presentationMeta: (_args, val) => toJsonSafe(val),
+      },
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        const cwd = await getCwd(exec);
+        const top = String(args.top || '').trim();
+        if (!/^[A-Za-z_]\w*$/.test(top)) {
+          return { ok: false, available: true, top, summary: `Error: Invalid top module name "${args.top}".` };
+        }
+        const target = await resolveEdaTool('yosys');
+        if (!target.found) {
+          return { ok: false, available: false, top, summary: 'yosys not found on Windows PATH or WSL.' };
+        }
+        const rawFiles = Array.isArray(args.files) ? args.files.filter(Boolean) : [];
+        if (rawFiles.length === 0) {
+          return { ok: false, available: true, top, summary: 'Error: files must contain at least one RTL source file.' };
+        }
+        const assertions = (Array.isArray(args.assertions) ? args.assertions : []).map((s) => String(s || '').trim()).filter(Boolean);
+        const assumptions = (Array.isArray(args.assumptions) ? args.assumptions : []).map((s) => String(s || '').trim()).filter(Boolean);
+        const depth = Math.min(32, Math.max(1, Number(args.depth ?? 10)));
+        const isWsl = target.backend === 'wsl';
+        const mapPath = (p) => (isWsl && /^[A-Za-z]:[\\/]/.test(String(p)) ? winPathToWsl(String(p)) : String(p).replace(/\\/g, '/'));
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rtl-formal-'));
+        const cexTmp = path.join(tmpDir, 'formal_cex.vcd');
+        try {
+          const formalFiles = [...rawFiles];
+          let formalTop = top;
+          let cexIface = null;
+          if (assertions.length > 0 || assumptions.length > 0) {
+            const iface = resolveFormalModuleInterface(cwd, rawFiles, top);
+            cexIface = iface;
+            if (!iface || !iface.ports.length) {
+              return {
+                ok: false,
+                available: true,
+                top,
+                depth,
+                summary: `Error: Could not resolve port interface for "${top}" from info_dictionary.json or ANSI Verilog header.`,
+              };
+            }
+            let resetPortName = null;
+            let resetGuard = '';
+            if (typeof args.reset_expr === 'string') {
+              resetGuard = args.reset_expr.trim();
+            } else {
+              const rstPort = iface.ports.find(
+                (p) => p.dir === 'input' && /^(?:rst|rst_n|reset|reset_n|aresetn|s_rst|s_rst_n)$/i.test(p.name)
+              );
+              if (rstPort) {
+                resetPortName = rstPort.name;
+                const pol = String(iface.resetPolarity || '').toLowerCase();
+                const isLow = pol.includes('active_low') || (!pol.includes('active_high') && /(?:_n$|aresetn)/i.test(rstPort.name));
+                resetGuard = isLow ? `!${rstPort.name}` : rstPort.name;
+              }
+            }
+            const portDecls = iface.ports.map((p) => {
+              const range = p.width > 1 ? `[${p.width - 1}:0] ` : '';
+              return `  ${p.dir === 'output' ? 'output wire' : 'input  wire'} ${range}${p.name}`;
+            });
+            const portMaps = iface.ports.map((p) => `    .${p.name}(${p.name})`);
+            const stmtLines = [];
+            for (const expr of assumptions) {
+              stmtLines.push(`    assume(${expr});`);
+            }
+            const unmaskedAsserts = [];
+            const maskedAsserts = [];
+            for (const expr of assertions) {
+              const mentionsReset = resetPortName && new RegExp(`\\b${resetPortName}\\b`).test(expr);
+              if (!resetGuard || mentionsReset) unmaskedAsserts.push(expr);
+              else maskedAsserts.push(expr);
+            }
+            for (const expr of unmaskedAsserts) {
+              stmtLines.push(`    assert(${expr});`);
+            }
+            if (maskedAsserts.length > 0) {
+              stmtLines.push(`    if (!(${resetGuard})) begin`);
+              for (const expr of maskedAsserts) {
+                stmtLines.push(`      assert(${expr});`);
+              }
+              stmtLines.push('    end');
+            }
+            const wrapSv = path.join(tmpDir, `__spec2rtl_formal_wrap_${top}.sv`);
+            const wrapCode = [
+              `module __spec2rtl_formal_wrap_${top} (`,
+              portDecls.join(',\n'),
+              ');',
+              `  ${top} dut (`,
+              portMaps.join(',\n'),
+              '  );',
+              '  always @(*) begin',
+              ...stmtLines,
+              '  end',
+              'endmodule',
+              '',
+            ].join('\n');
+            fs.writeFileSync(wrapSv, wrapCode, 'utf8');
+            formalFiles.push(wrapSv);
+            formalTop = `__spec2rtl_formal_wrap_${top}`;
+          }
+
+          const readCmds = formalFiles.map((f) => `read_verilog -sv -formal "${mapPath(f).replace(/"/g, '\\"')}"`).join('; ');
+          const cexForYosys = mapPath(cexTmp).replace(/"/g, '\\"');
+          const script =
+            `${readCmds}; prep -top ${formalTop} -flatten; async2sync; ` +
+            `sat -verify-no-timeout -timeout 15 -seq ${depth} -prove-asserts -set-assumes -set-init-zero -show-ports -show-regs -dump_vcd "${cexForYosys}"`;
+
+          const res = await runEdaCommand('yosys', ['-p', script], { cwd, timeoutMs: 25000, signal: exec?.signal });
+          const rawText = [res.stdout, res.stderr].filter(Boolean).join('\n');
+          const timedOut = Boolean(res.killed || (!res.ok && /\b(?:SAT\s+solving\s+timed\s+out|Proof\s+timed\s+out|Solver\s+timed\s+out|TIMED\s+OUT)\b/i.test(rawText)));
+          const proven = Boolean(
+            res.ok &&
+              !timedOut &&
+              /(?:SAT proof finished - no model found:\s*SUCCESS!|SUCCESS!\s*Proof succeeded!|Q\.E\.D\.)/i.test(rawText)
+          );
+
+          let cexVcdRel = null;
+          let cexMarkdown = '';
+          let cexFailCycle = null;
+          let cexVectorsRel = null;
+          let cexVectorsCount = 0;
+          if (!proven && fs.existsSync(cexTmp)) {
+            const vcdText = fs.readFileSync(cexTmp, 'utf8');
+            if (vcdText.trim().length > 0) {
+              ensureSpec2RtlDir(cwd);
+              cexVcdRel = `${STATE_DIR}/formal_cex_${top}.vcd`;
+              atomicWriteFileSync(path.join(cwd, cexVcdRel), vcdText);
+              const parsed = inspectVcdDelta(vcdText, { beforeCycles: 5, afterCycles: 2 });
+              if (parsed?.ok && parsed.markdown) {
+                cexMarkdown = parsed.markdown.slice(0, 1200);
+                cexFailCycle = parsed.failCycle ?? null;
+              }
+              // Counterexample-to-Vector: extract concrete failing input stimulus for regression replay
+              const activeIface = cexIface || resolveFormalModuleInterface(cwd, rawFiles, top);
+              if (activeIface?.ports?.length > 0) {
+                const { signals, events } = parseVcdSparse(vcdText);
+                const cleanSig = (n) => String(n || '').replace(/^\\/, '').replace(/\s*\[\d+(?::\d+)?\]\s*$/, '').trim();
+                const sortedSigs = [...signals.values()].sort((a, b) => a.fullName.length - b.fullName.length);
+                const sigByPort = new Map();
+                for (const p of activeIface.ports) {
+                  const matched = sortedSigs.find((s) => {
+                    const sn = cleanSig(s.name);
+                    return sn === p.name || sn.endsWith(`.${p.name}`);
+                  });
+                  if (matched) sigByPort.set(p.name, matched);
+                }
+                if (sigByPort.size > 0 && events.length > 0) {
+                  const live = new Map();
+                  const cexVectors = [];
+                  const maxSteps = Math.min(events.length, depth + 2);
+                  for (let ei = 0; ei < maxSteps; ei++) {
+                    const ev = events[ei];
+                    for (const [id, val] of ev.changes) live.set(id, val);
+                    const inputs = {};
+                    const observedOutputs = {};
+                    for (const p of activeIface.ports) {
+                      const sig = sigByPort.get(p.name);
+                      if (!sig) continue;
+                      const rawBits = String(live.get(sig.id) ?? '0').replace(/[^01]/gi, '0');
+                      const w = Math.max(1, Number(p.width || sig.width || 1));
+                      const cleanBits = rawBits.slice(-w).padStart(w, '0');
+                      const val = w <= 31 ? Number(BigInt(`0b${cleanBits}`)) : `0x${BigInt(`0b${cleanBits}`).toString(16)}`;
+                      if (p.dir === 'output') observedOutputs[p.name] = val;
+                      else inputs[p.name] = val;
+                    }
+                    cexVectors.push({
+                      cycle: ei,
+                      time: ev.time,
+                      source: 'formal_cex',
+                      inputs,
+                      observed_outputs: observedOutputs,
+                    });
+                  }
+                  if (cexVectors.length > 0) {
+                    cexVectorsRel = `${STATE_DIR}/golden/${top}_cex_vectors.json`;
+                    atomicWriteFileSync(
+                      path.join(cwd, cexVectorsRel),
+                      JSON.stringify(
+                        {
+                          top,
+                          source: 'rtl_formal_check',
+                          depth,
+                          assertions,
+                          fail_cycle: cexFailCycle ?? Math.max(0, cexVectors.length - 1),
+                          vectors: cexVectors,
+                        },
+                        null,
+                        2
+                      ) + '\n'
+                    );
+                    cexVectorsCount = cexVectors.length;
+                  }
+                }
+              }
+            }
+          }
+
+          const summary = [
+            `Yosys Formal BMC (${top}, depth=${depth}, assertions=${assertions.length || 'embedded'}): ok=${proven}, proven=${proven}${timedOut ? ', timed_out=true' : ''}`,
+            proven ? 'Q.E.D. — All assertions proved hold across every input sequence within bounded depth.' : '',
+            cexVcdRel ? `[Counterexample VCD saved: ${cexVcdRel}]` : '',
+            cexVectorsRel ? `[CEX Micro-Test Vectors exported: ${cexVectorsRel} (${cexVectorsCount} cycles)]` : '',
+            cexMarkdown,
+            !proven && !cexMarkdown ? rawText.split(/\r?\n/).slice(-14).join('\n') : '',
+            `[backend: ${res.backend || 'none'} | exit code: ${proven ? 0 : res.exitCode || 1}]`,
+          ]
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 4000);
+
+          return {
+            ok: proven,
+            proven,
+            timed_out: timedOut,
+            available: true,
+            backend: res.backend,
+            top,
+            depth,
+            assertions_count: assertions.length,
+            cex_vcd: cexVcdRel,
+            cex_fail_cycle: cexFailCycle,
+            cex_markdown: cexMarkdown,
+            cex_vectors_path: cexVectorsRel,
+            cex_vectors_count: cexVectorsCount,
+            summary,
+          };
+        } finally {
+          try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }); } catch {}
+        }
+      },
+    })
+  );
+
+  // 16. MAGE Best-of-k Candidate Tournament Ranker & Atomic Winner Promoter
+  register(
+    defineTool({
+      name: 'rtl_rank_candidates',
+      description:
+        'MAGE Best-of-k RTL Tournament: evaluate 2-4 candidate implementations of `top` across rtl_lint, rtl_sim (Golden Oracle), yosys_synth (0-latch, logic_depth, cells), and optional rtl_formal_check; rank deterministically and optionally atomically promote the winning candidate to `promote_to`.',
+      parameters: {
+        top: { type: 'string', required: true, description: 'Top module name implemented by every candidate' },
+        candidates: { type: 'array', items: { type: 'string' }, required: true, description: '2-4 candidate RTL file paths (e.g. ["rtl/alu_c1.sv", "rtl/alu_c2.sv"])' },
+        dep_files: { type: 'array', items: { type: 'string' }, description: 'Optional shared submodule dependency files' },
+        tb_files: { type: 'array', items: { type: 'string' }, description: 'Optional explicit testbench files (auto-uses Golden Oracle when omitted)' },
+        promote_to: { type: 'string', description: 'Optional relative destination path inside workspace (e.g. "rtl/alu.sv") to atomically promote the winning candidate if passAll=true' },
+        assertions: { type: 'array', items: { type: 'string' }, description: 'Optional formal safety invariants evaluated via rtl_formal_check' },
+        formal_depth: { type: 'number', description: 'Optional BMC depth for formal assertions (default: 8)' },
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_args, val) => [{ type: 'text', text: val.summary || JSON.stringify(val) }],
+        presentationMeta: (_args, val) => toJsonSafe(val),
+      },
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        const cwd = await getCwd(exec);
+        const top = String(args.top || '').trim();
+        if (!/^[A-Za-z_]\w*$/.test(top)) {
+          return { ok: false, top, summary: `Error: Invalid top module name "${args.top}".` };
+        }
+        const candList = (Array.isArray(args.candidates) ? args.candidates : [])
+          .map((c) => String(c || '').trim())
+          .filter(Boolean)
+          .slice(0, 4);
+        if (candList.length < 1) {
+          return { ok: false, top, summary: 'Error: candidates must contain 1-4 RTL candidate file paths.' };
+        }
+        const depFiles = (Array.isArray(args.dep_files) ? args.dep_files : []).filter(Boolean);
+        const tbFiles = (Array.isArray(args.tb_files) ? args.tb_files : []).filter(Boolean);
+        const assertions = (Array.isArray(args.assertions) ? args.assertions : []).map((s) => String(s || '').trim()).filter(Boolean);
+        const canRunSim = tbFiles.length > 0 || Boolean(loadModuleGoldenSpec(cwd, top));
+
+        const evaluateOne = async (candFile) => {
+          const absCand = path.isAbsolute(candFile) ? path.resolve(candFile) : path.resolve(cwd, candFile);
+          if (!fs.existsSync(absCand)) {
+            return {
+              file: candFile,
+              exists: false,
+              passAll: false,
+              lint_ok: false,
+              sim_ran: false,
+              sim_ok: false,
+              yosys_ok: false,
+              formal_ran: false,
+              formal_ok: false,
+              latch_count: null,
+              comb_loops: null,
+              logic_depth: null,
+              cells_total: null,
+              dff_count: null,
+              error: `Candidate file not found: ${candFile}`,
+            };
+          }
+          const designFiles = [...depFiles, candFile];
+          const lintRes = await registeredDefs.get('rtl_lint').execute({ files: designFiles, top }, exec);
+          const lintOk = Boolean(lintRes?.ok);
+          if (!lintOk) {
+            return {
+              file: candFile,
+              exists: true,
+              passAll: false,
+              lint_ok: false,
+              sim_ran: false,
+              sim_ok: false,
+              yosys_ok: false,
+              formal_ran: false,
+              formal_ok: false,
+              latch_count: null,
+              comb_loops: null,
+              logic_depth: null,
+              cells_total: null,
+              dff_count: null,
+              error: String(lintRes?.summary || 'Lint failed').slice(0, 240),
+            };
+          }
+          const [simRes, yosysRes, formalRes] = await Promise.all([
+            canRunSim
+              ? registeredDefs.get('rtl_sim').execute({ files: [...designFiles, ...tbFiles], top }, exec)
+              : Promise.resolve({ skipped: true, ok: true }),
+            registeredDefs.get('yosys_synth').execute({ files: designFiles, top }, exec),
+            assertions.length > 0
+              ? registeredDefs.get('rtl_formal_check').execute({ top, files: designFiles, assertions, depth: args.formal_depth ?? 8 }, exec)
+              : Promise.resolve({ skipped: true, ok: true }),
+          ]);
+          const simRan = canRunSim && !simRes?.skipped;
+          const simOk = simRan ? Boolean(simRes?.ok) : true;
+          const yosysOk = Boolean(yosysRes?.ok);
+          const latchCount = yosysRes?.latch_count ?? yosysRes?.stats?.latch_count ?? null;
+          const combLoops = yosysRes?.comb_loops ?? yosysRes?.stats?.comb_loops ?? 0;
+          const logicDepth = yosysRes?.logic_depth ?? yosysRes?.stats?.logic_depth ?? null;
+          const cellsTotal = yosysRes?.stats?.cells_total ?? null;
+          const dffCount = yosysRes?.stats?.dff_count ?? null;
+          const formalRan = assertions.length > 0 && !formalRes?.skipped;
+          const formalOk = formalRan ? Boolean(formalRes?.ok) : true;
+          const latchFree = Boolean(yosysOk && latchCount === 0 && combLoops === 0);
+          const passAll = Boolean(lintOk && (!simRan || simOk) && latchFree && (!formalRan || formalOk));
+          return {
+            file: candFile,
+            exists: true,
+            passAll,
+            latchFree,
+            lint_ok: lintOk,
+            sim_ran: simRan,
+            sim_ok: simOk,
+            yosys_ok: yosysOk,
+            formal_ran: formalRan,
+            formal_ok: formalOk,
+            latch_count: latchCount,
+            comb_loops: combLoops,
+            logic_depth: logicDepth,
+            cells_total: cellsTotal,
+            dff_count: dffCount,
+            error: passAll ? null : [
+              !simOk ? `sim: ${String(simRes?.summary || '').slice(0, 140)}` : '',
+              !latchFree ? `yosys: ${String(yosysRes?.summary || '').slice(0, 140)}` : '',
+              !formalOk ? `formal: ${String(formalRes?.summary || '').slice(0, 140)}` : '',
+            ].filter(Boolean).join(' | '),
+          };
+        };
+
+        // Evaluate sequentially to prevent auto-TB / sim VCD filename collisions inside the same workspace
+        const evaluated = [];
+        for (const cand of candList) {
+          evaluated.push(await evaluateOne(cand));
+        }
+
+        const numOrInf = (v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : Number.POSITIVE_INFINITY);
+        const ranked = [...evaluated].sort((a, b) => {
+          if (Boolean(b.passAll) !== Boolean(a.passAll)) return b.passAll ? 1 : -1;
+          if (Boolean(b.latchFree) !== Boolean(a.latchFree)) return b.latchFree ? 1 : -1;
+          if (Boolean(b.formal_ok) !== Boolean(a.formal_ok)) return b.formal_ok ? 1 : -1;
+          if (Boolean(b.sim_ok) !== Boolean(a.sim_ok)) return b.sim_ok ? 1 : -1;
+          if (Boolean(b.lint_ok) !== Boolean(a.lint_ok)) return b.lint_ok ? 1 : -1;
+          const depthDiff = numOrInf(a.logic_depth) - numOrInf(b.logic_depth);
+          if (depthDiff !== 0) return depthDiff;
+          return numOrInf(a.cells_total) - numOrInf(b.cells_total);
+        });
+
+        const winner = ranked[0] || null;
+        let promoted = null;
+        if (args.promote_to && winner?.passAll) {
+          const destAbs = path.isAbsolute(args.promote_to) ? path.resolve(args.promote_to) : path.resolve(cwd, args.promote_to);
+          const relCheck = path.relative(path.resolve(cwd), destAbs);
+          if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+            return { ok: false, top, winner, leaderboard: ranked, summary: `Error: promote_to must stay inside workspace: ${args.promote_to}` };
+          }
+          const srcAbs = path.isAbsolute(winner.file) ? path.resolve(winner.file) : path.resolve(cwd, winner.file);
+          if (path.resolve(srcAbs) !== path.resolve(destAbs)) {
+            atomicWriteFileSync(destAbs, fs.readFileSync(srcAbs, 'utf8'));
+          }
+          promoted = normalizeRelPath(cwd, destAbs);
+        }
+
+        const rows = ranked.map((r, idx) =>
+          `#${idx + 1} ${r.file} | passAll=${r.passAll} | lint=${r.lint_ok} sim=${r.sim_ran ? r.sim_ok : 'skip'} yosys=${r.yosys_ok}(lat=${r.latch_count ?? '?'}) formal=${r.formal_ran ? r.formal_ok : 'skip'} | depth=${r.logic_depth ?? 'n/a'} cells=${r.cells_total ?? 'n/a'}`
+        );
+
+        return {
+          ok: Boolean(winner?.passAll),
+          top,
+          winner,
+          promoted,
+          leaderboard: ranked,
+          summary: [
+            `Best-of-${ranked.length} Tournament (${top}): ok=${Boolean(winner?.passAll)}${promoted ? `, promoted=${promoted}` : ''}`,
+            ...rows,
+          ].join('\n').slice(0, 4000),
         };
       },
     })

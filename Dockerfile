@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-
 # ==============================================================================
 # Stage 1: Build pinned Cordis / DSH runtime + Web frontend artifacts
 # ==============================================================================
@@ -61,12 +59,15 @@ RUN apt-get update \
        ca-certificates \
        git \
        python3 \
+       python3-pip \
+       python3-pypdf \
        python3-pytest \
        verilator \
        iverilog \
        yosys \
        g++ \
        make \
+  && pip3 install --no-cache-dir --break-system-packages "markitdown[docx,xlsx,pptx]" \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=runtime-builder /opt/dsh /opt/dsh
@@ -78,10 +79,13 @@ ENV NODE_ENV=production \
     SPEC2RTL_RUNTIME_DIR=/opt/dsh \
     SPEC2RTL_HOST=container \
     SPEC2RTL_PORT=3080 \
+    SPEC2RTL_OAUTH_BIND_HOST=0.0.0.0 \
     SPEC2RTL_CODE_MODE=on \
     SPEC2RTL_DECISION_MODEL=on
 
-RUN chmod +x /opt/spec2rtl-studio/bin/spec2rtl-studio.mjs /opt/spec2rtl-studio/scripts/setup-runtime.mjs \
+RUN npm install --omit=dev --no-audit --no-fund --prefix /opt/spec2rtl-studio \
+  && npm cache clean --force \
+  && chmod +x /opt/spec2rtl-studio/bin/spec2rtl-studio.mjs /opt/spec2rtl-studio/scripts/setup-runtime.mjs \
   && ln -sf /opt/spec2rtl-studio/bin/spec2rtl-studio.mjs /usr/local/bin/spec2rtl-studio \
   && mkdir -p /workspaces /root/.dsh \
   && node /opt/spec2rtl-studio/scripts/setup-runtime.mjs
@@ -90,7 +94,7 @@ WORKDIR /workspaces
 
 VOLUME ["/workspaces", "/root/.dsh"]
 
-EXPOSE 3080
+EXPOSE 3080 1455
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
   CMD node --input-type=module -e "import { resolveWebBindHost } from '/opt/spec2rtl-studio/bin/spec2rtl-studio.mjs'; const h = resolveWebBindHost(process.env.SPEC2RTL_HOST || 'container', { isContainer: true }) || '127.0.0.1'; const p = Number(process.env.SPEC2RTL_PORT) || 3080; const res = await fetch('http://' + h + ':' + p + '/', { redirect: 'manual' }); process.exit(res.status < 500 ? 0 : 1);"

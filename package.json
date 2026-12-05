@@ -1,6 +1,6 @@
 {
   "name": "spec2rtl-studio",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Spec2RTL Studio: Multi-Agent SystemVerilog & FPGA Synthesis Studio with Code Mode (PTC), System-1 Decision Control Plane, Open-EDA 3-Gate Verification, and Live Schematic Cockpit",
   "license": "MIT",
   "author": "quanq026 <quantran2k6@gmail.com>",
@@ -30,6 +30,10 @@
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@yowasp/yosys": "0.71.188-dev.1267",
+    "unpdf": "^2.2.3"
   },
   "main": "src/host/index.mjs",
   "bin": {

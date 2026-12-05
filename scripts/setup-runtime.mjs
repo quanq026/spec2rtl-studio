@@ -131,6 +131,16 @@ export function setupRuntime({ bootstrap = false, quiet = false } = {}) {
   runtimeRoot = toUpperDrive(runtimeRoot);
   const canonicalPkg = toUpperDrive(PKG_ROOT);
 
+  // Ensure embedded npm dependencies (`@yowasp/yosys`, `unpdf`) are installed locally
+  const yosysWasmDir = path.join(PKG_ROOT, 'node_modules', '@yowasp', 'yosys');
+  const unpdfDir = path.join(PKG_ROOT, 'node_modules', 'unpdf');
+  if (!fs.existsSync(yosysWasmDir) || !fs.existsSync(unpdfDir)) {
+    if (!quiet) {
+      console.log('[setup] Installing embedded Studio dependencies (@yowasp/yosys, unpdf)...');
+    }
+    runStep('npm', ['install', '--omit=dev', '--no-audit', '--no-fund'], PKG_ROOT);
+  }
+
   // Clean up legacy @deepseek-ai/dsh-rtl-studio junctions so Cordis never double-loads plugins
   const legacyLinks = [
     path.join(runtimeRoot, 'node_modules', '@deepseek-ai', 'dsh-rtl-studio'),

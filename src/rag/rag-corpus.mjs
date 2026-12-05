@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { loadGlobalDocsAsRagPatterns } from '../core/global-docs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -594,7 +595,9 @@ function loadWorkspaceCorpus(cwd) {
 
 function scorePattern(pattern, queryTokens, targetFlow) {
   let flowBoost = 0;
-  if (targetFlow === 'dual' || !pattern.flow || pattern.flow === targetFlow) {
+  if (pattern.flow === 'any') {
+    flowBoost = 1.5;
+  } else if (targetFlow === 'dual' || !pattern.flow || pattern.flow === targetFlow) {
     flowBoost = pattern.flow === targetFlow ? 2 : 1;
   } else if (
     (targetFlow === 'quartus_cyclone2' && pattern.flow === 'native_sv') ||
@@ -689,7 +692,7 @@ export async function retrieveHardwarePatterns(query, options = {}) {
   }
 
   const queryTokens = tokenize(query);
-  const pool = [...loadWorkspaceCorpus(cwd), ...DEFAULT_RAG_PATTERNS];
+  const pool = [...loadWorkspaceCorpus(cwd), ...loadGlobalDocsAsRagPatterns(), ...DEFAULT_RAG_PATTERNS];
   const ranked = pool
     .map((pattern) => ({ pattern, score: scorePattern(pattern, queryTokens, targetFlow) }))
     .filter((entry) => entry.score > 0)
@@ -706,6 +709,7 @@ export function formatRagContextBlock(patterns) {
     [
       `<reference_hardware_pattern id="${p.id || 'pattern'}" flow="${p.flow || 'native_sv'}">`,
       `// ${p.title || 'Reference Pattern'}`,
+      p.sourcePath ? `// Source: ${p.sourcePath}` : '',
       p.notes ? `// Note: ${p.notes}` : '',
       p.code,
       '</reference_hardware_pattern>',
