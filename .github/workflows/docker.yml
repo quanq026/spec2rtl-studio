@@ -79,7 +79,7 @@ jobs:
             yosys -V
             python3 --version
             python3 -m pytest --version
-            python3 -c "import markitdown, pypdf; print('markitdown + pypdf OK')"
+            python3 -c "import markitdown, pypdf; print(markitdown.__name__, pypdf.__name__)"
           '
 
       - name: Verify Cordis runtime composition dump inside container
